@@ -111,3 +111,42 @@ fn no_jump_between_cycles() {
         }
     });
 }
+
+/// Issue 10: no foot is raised or lowered in one go, not even in the first
+/// frame after standing still.
+#[test]
+fn feet_are_raised_gradually() {
+    all_walks(|gait, name, stance, [first, second]| {
+        let phases = if gait == 1 { 8 } else { 18 };
+        let limit = 40.0 / (first.len() / phases) as f64 + 1e-9;
+        let all: Vec<Feet> = [stance].into_iter().chain(first).chain(second).collect();
+        for (index, pair) in all.windows(2).enumerate() {
+            let [_, height] = jump(&pair[0], &pair[1]);
+            assert!(height <= limit, "{name}, frame {index}: {height} mm, limit {limit}");
+        }
+    });
+}
+
+/// Issue 10: gait 1 at speed 8 kept its frame count, so the ramp must be its
+/// only difference from Python.
+#[test]
+fn ramp_changes_only_the_first_lift() {
+    let case = fixture("walking.jsonl", "gait 1 speed 8");
+    let (python, rust) = (only_frames(case.lines.clone()), only_frames(Robot::replay(&case)));
+    assert_eq!(python.len(), rust.len());
+    // The start position, the old position once more, then two cycles of 48.
+    // Only the first starts from a stop.
+    let ramp = 2..2 + 48 / 8;
+    for (index, (python, rust)) in python.iter().zip(&rust).enumerate() {
+        for leg in 0..6 {
+            let [want, got] = [python, rust].map(|line| &line["feet"][leg]);
+            for axis in 0..3 {
+                if axis == 2 && leg % 2 == 1 && ramp.contains(&index) {
+                    continue;
+                }
+                let error = (want[axis].as_f64().unwrap() - got[axis].as_f64().unwrap()).abs();
+                assert!(error < 1e-9, "frame {index}, leg {}: {want} {got}", leg + 1);
+            }
+        }
+    }
+}

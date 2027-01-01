@@ -88,6 +88,18 @@ PATCHES = [
         "F = round(self.map_value(int(data[4]), 2, 10, 171, 45))",
         "F = 18 * round(round(self.map_value(int(data[4]), 2, 10, 171, 45)) / 18)",
     ),
+    # Issue 10: raise legs 2, 4 and 6 gradually at the start of gait 1.
+    (
+        "control.py",
+        "        points = copy.deepcopy(self.body_points)\n        xy = ",
+        "        points = copy.deepcopy(self.body_points)\n"
+        "        start = [foot[2] + 14 for foot in self.leg_positions]\n        xy = ",
+    ),
+    (
+        "control.py",
+        "points[2 * i + 1][2] = Z + self.body_height",
+        "points[2 * i + 1][2] = start[2 * i + 1] + (Z + self.body_height - start[2 * i + 1]) * (j + 1) / (F / 8)",
+    ),
 ]
 
 

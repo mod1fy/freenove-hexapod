@@ -286,7 +286,7 @@ impl Engine {
     }
 
     fn new_cycle(&self, command: &Move) -> Option<GaitCycle> {
-        let cycle = GaitCycle::new(command, self.body_height);
+        let cycle = GaitCycle::new(command, self.body_height, &self.feet);
         (!cycle.is_finished()).then_some(cycle)
     }
 

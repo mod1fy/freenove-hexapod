@@ -15,6 +15,8 @@ const WAVE_ORDER: [usize; 6] = [5, 2, 1, 0, 3, 4];
 pub(super) struct GaitCycle {
     gait: Gait,
     height: f64,
+    /// Heights of the feet before the cycle.
+    start_heights: [f64; 6],
     /// Foot positions around the body.
     points: Feet,
     /// Distance for each foot, divided by the number of frames.
@@ -26,8 +28,9 @@ pub(super) struct GaitCycle {
 }
 
 impl GaitCycle {
-    /// Every cycle starts from the normal stance.
-    pub fn new(command: &Move, height: f64) -> Self {
+    /// Every cycle starts from the normal stance. Only the heights of `feet`,
+    /// where the feet are now in their legs' coordinates, are used.
+    pub fn new(command: &Move, height: f64, feet: &Feet) -> Self {
         let length = cycle_length(command.gait, command.speed);
         let points = posture::standing(height);
         let (sin, cos) = (f64::from(command.angle) / 180.0 * PI).sin_cos();
@@ -37,7 +40,16 @@ impl GaitCycle {
                 (-x * sin + y * cos - y + f64::from(command.y)) / length as f64,
             ]
         });
-        Self { gait: command.gait, height, points, step, lift: LIFT / length as f64, length, frame: 0 }
+        Self {
+            gait: command.gait,
+            height,
+            start_heights: feet.map(|[_, _, z]| z + posture::MOUNT_HEIGHT),
+            points,
+            step,
+            lift: LIFT / length as f64,
+            length,
+            frame: 0,
+        }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -65,7 +77,11 @@ impl GaitCycle {
             if eighths < length {
                 self.slide(first, -4.0);
                 self.slide(second, 8.0);
-                self.points[second][2] = LIFT + self.height;
+                // Coming from a stop, raise the legs gradually. After another
+                // cycle they are up already, and this keeps them there.
+                let progress = (eighths + 8) as f64 / length as f64;
+                let start = self.start_heights[second];
+                self.points[second][2] = start + (LIFT + self.height - start) * progress;
             } else if eighths < 2 * length {
                 self.slide(first, -4.0);
                 self.raise(second, -8.0);
