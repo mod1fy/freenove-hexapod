@@ -23,7 +23,7 @@ Run the stages in order, because each one needs the previous one's output.
 |---|---|---|
 | 1. Record the Python behaviour | Done | `fede537` |
 | 2. Port the protocol and motion maths | Done | `491586e` |
-| 3. Add the server | Done | `stage-3-server` |
+| 3. Add the server | Done | `305e722` |
 | 4a. Servos and basic hardware | Not started | |
 | 4b. IMU, LEDs and camera | Not started | |
 | 5. Switch over | Not started | |
@@ -59,7 +59,7 @@ For stages 4a and 4b:
 - The frame tick is `TICK` in `src/server/mod.rs`, 30 ms. Balance mode uses it too, but Python waits 20 ms there, so check this when tuning balance.
 - `Battery` and `Sonar` are read in the command thread, so they must return quickly.
 - The LED effects do not exist yet. `Leds::command()` gets the command and must return at once, so the effects need their own thread. Python stops the effect when the client leaves; the server does not tell `Leds` about that.
-- `CMD_SERVOPOWER#0` does not end a walk, as in Python: the robot walks on when the power returns.
+- `CMD_SERVOPOWER#0` does not end a walk, as in Python: the robot walks on when the power returns. Decided: change this at the start of stage 4a (see there).
 - On the robot, check that stopping mid-step is stable, and that 5 s is long enough for normal Wi-Fi dropouts.
 
 #### Stage 2
@@ -114,8 +114,8 @@ For stage 4b: `led.py` detects the Pi model itself and ignores `Pi_Version` in `
 | 1 | Python source, Python with `numpy` | `tools/record.py`, recordings, a description of their format |
 | 2 | Recordings | Protocol and motion library, replay tests, expected results for fixed behaviour |
 | 3 | Library; a PC that can run the Python client | Working server, hardware traits, fake hardware |
-| 4a | Server, robot, Pi model | Pi build, servo, battery, buzzer and sonar drivers, tuned frame tick |
-| 4b | Stage 4a, robot, PCB version | IMU, LED and camera drivers, tuned balance |
+| 4a | Server, robot (Raspberry Pi 4B) | Pi build, servo, battery, buzzer and sonar drivers, tuned frame tick |
+| 4b | Stage 4a, robot (PCB version 2) | IMU, LED and camera drivers, tuned balance |
 | 5 | Tested server | systemd service, install and rollback instructions |
 
 ## Conventions
@@ -157,6 +157,7 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 
 ## Decisions
 
+- The robot has a Raspberry Pi 4B and PCB version 2. Other hardware is not tested, and LEDs on PCB version 1 are not supported.
 - The Rust code goes in `hexapod-server/` in this repo. The Freenove folder is a submodule and stays untouched.
 - One program, using plain threads and channels. There is one client at a time, so async adds little.
 - One thread owns all motion and servo output.
@@ -164,6 +165,7 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 - The Qt server window is replaced by a systemd service.
 - The Python behaviour is reproduced first. Bugs are fixed afterwards, in separate commits.
 - Gait speed is limited to 2-10, the documented range. This differs from Python on purpose: lower values act as 2 and higher values as 10.
+- `CMD_SERVOPOWER#0` also ends any walk or balancing. This differs from Python on purpose, so that the robot does not walk on when the power returns.
 
 ## Compatibility contract
 
@@ -197,14 +199,14 @@ Both listen on the `wlan0` address by default.
 | `CMD_SONIC` | Replies `CMD_SONIC#<cm>\n`, one decimal |
 | `CMD_POWER` | Replies `CMD_POWER#<v1>#<v2>\n`, in Python float format (`8.0`, not `8` or `8.00`) |
 | `CMD_RELAX` | Toggles between relaxed and active |
-| `CMD_SERVOPOWER#0\|1` | `0` cuts servo power immediately (GPIO4 high) |
+| `CMD_SERVOPOWER#0\|1` | `0` cuts servo power immediately (GPIO4 high) and ends any walk or balancing (Python walks on when the power returns). `1` restores power. |
 
 Servos also relax after 10 seconds without a motion command.
 
 ### Files and options
 
 - `point.txt`: six lines of three tab-separated integers. Accept trailing tabs.
-- `params.json`: `Pcb_Version` and `Pi_Version`, each 1 or 2. If it is missing, exit with a clear error instead of prompting.
+- `params.json`: `Pcb_Version` and `Pi_Version`, each 1 or 2. If it is missing, exit with a clear error instead of prompting. With `Pcb_Version` 1, log that LEDs are not supported and run without them.
 - The server always runs without a UI. The Python `-t` and `-n` options are not carried over.
 
 ## Architecture
@@ -230,11 +232,10 @@ Servos also relax after 10 seconds without a motion command.
 | Battery (ADS7830) | I2C `0x48` | Linux I2C interface, with a retry limit |
 | Servo power, buzzer | GPIO 4, 17 | Linux GPIO character device |
 | Sonar | GPIO 27 trigger, 22 echo | Kernel edge timestamps, with a timeout |
-| LEDs, PCB v2 | SPI0 | Linux SPI interface |
-| LEDs, PCB v1 (not supported on Pi 5) | PWM | `rpi_ws281x` C library, probably needs root **(check)** |
+| LEDs (PCB v2) | SPI0 | Linux SPI interface |
 | Camera | CSI | `rpicam-vid` child process producing MJPEG, split into frames **(check options and JPEG format)** |
 
-These Linux interfaces should cover the Pi 5 as well **(check)**.
+The robot has a Pi 4B. These Linux interfaces should cover the Pi 5 as well, but that is not tested.
 
 ## Code facts that are easy to miss
 
@@ -397,7 +398,17 @@ This stage is split into two sessions. Safety rules for both:
 
 #### 4a. Servos and basic hardware
 
-- [ ] Build for the Pi
+Do this first, on the PC, before connecting any hardware:
+
+- [ ] Make `CMD_SERVOPOWER#0` end any walk or balancing. The client's "Relax" button sends it, and the robot must not walk on when the button is pressed again.
+  - Cut the power first and without waiting for the motion thread.
+  - Then end the movement and drop waiting commands except calibration, as on a disconnect.
+  - `CMD_SERVOPOWER#1` only restores power. The legs may still jump to their current position then; check how strongly on the robot.
+  - Test on the PC: walk, power off, power on, and the robot does not walk until the next move command. Do the same for balance mode and a turn on the spot.
+
+Then on the robot:
+
+- [ ] Find out whether the Pi runs a 64-bit or 32-bit system (`dpkg --print-architecture`: `arm64` or `armhf`), and build for it
 - [ ] Battery (moves nothing, so it checks I2C safely)
 - [ ] With servo power off, replay `walking` and `posture` and compare the PWM values read back from the chips
 - [ ] Servo power, then servos
@@ -411,7 +422,7 @@ This stage is split into two sessions. Safety rules for both:
 
 - [ ] IMU: tilt about one axis at a time to confirm the axis mapping (issue 18)
 - [ ] Balance: replay the recordings, then retune on the robot
-- [ ] LEDs: bytes match the recordings, then check by eye
+- [ ] LEDs: bytes match the "pcb 2" recordings, then check by eye. The "pcb 1" cases are not needed. If colours flicker, check whether the SPI clock changes with the Pi's core frequency.
 - [ ] Camera
 
 **Done when:** balance, every LED mode and video work with the unmodified Python client.
@@ -426,8 +437,6 @@ This stage is split into two sessions. Safety rules for both:
 
 ## Open questions
 
-- Which Raspberry Pi model? Needed before stage 4a.
-- Which PCB version? Needed before stage 4b, for the LEDs.
 - Is the Freenove phone app used? If so, test it too; its source is not in this repo.
 
 ## What the PC tests cannot prove
