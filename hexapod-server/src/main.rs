@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{env, io};
 
 use hexapod_server::hardware::fake::{self, Event, Readings};
+use hexapod_server::hardware::robot;
 use hexapod_server::motion::{Calibration, servo};
 use hexapod_server::server::{Config, PointsFile, Server};
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -15,10 +16,11 @@ use signal_hook::iterator::Signals;
 const INTERFACE: &str = "wlan0";
 
 const USAGE: &str = "\
-Usage: hexapod-server --fake [--listen ADDRESS] [--points FILE]
+Usage: hexapod-server [--fake] [--listen ADDRESS] [--points FILE]
 
-  --fake            Use a fake robot and a test video. Real hardware is not
-                    supported yet.
+Without --fake, this moves the legs to their start position.
+
+  --fake            Use a fake robot and a test video.
   --listen ADDRESS  Listen on this IP address instead of that of wlan0.
   --points FILE     Calibration file (default: point.txt). With --fake it may
                     be missing.
@@ -73,16 +75,13 @@ fn main() -> ExitCode {
 }
 
 fn run(options: Options) -> Result<(), Box<dyn Error>> {
-    if !options.fake {
-        return Err("real hardware is not supported yet, use --fake".into());
-    }
     let address = match options.listen {
         Some(address) => address,
         None => IpAddr::V4(interface_address(INTERFACE)?),
     };
     let points = PointsFile(options.points);
     let calibration = match points.load() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if options.fake && error.kind() == io::ErrorKind::NotFound => {
             eprintln!("{error}: using a fake robot without calibration");
             Calibration::new([[140, 0, 0]; 6])
         }
@@ -97,7 +96,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
         signal_hook::flag::register_conditional_shutdown(signal, 1, stopping.clone())?;
     }
 
-    let hardware = fake::hardware(Readings::default(), print_event);
+    let hardware = if options.fake { fake::hardware(Readings::default(), print_event) } else { robot::hardware()? };
     let server = Server::start(&Config::new(address), calibration, points, hardware)?;
     eprintln!("listening on {} and {}", server.command_address(), server.video_address());
 

@@ -1,0 +1,7 @@
+# Builds for the Raspberry Pi on a PC without a C compiler for ARM. The result
+# is one file that does not depend on the libraries of the Pi.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"

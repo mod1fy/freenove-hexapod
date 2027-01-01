@@ -1,8 +1,14 @@
-//! What the server needs from the robot, and a fake robot for use on a PC.
+//! What the server needs from the robot, the drivers for it, and a fake robot
+//! for use on a PC.
 
+pub mod ads7830;
 pub mod fake;
+pub mod gpio;
+pub mod i2c;
+pub mod pca9685;
+pub mod robot;
 
-use std::io;
+use std::{fs, io};
 
 use crate::motion::ImuSample;
 
@@ -70,4 +76,15 @@ pub trait Camera: Send {
     /// second, because shutting down waits for it.
     fn frame(&mut self) -> io::Result<Vec<u8>>;
     fn stop(&mut self);
+}
+
+/// On another computer, the same device files belong to other hardware, which
+/// the drivers could damage.
+fn check_board() -> io::Result<()> {
+    let model = fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    if model.starts_with("Raspberry Pi") {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this is not a Raspberry Pi"))
+    }
 }
