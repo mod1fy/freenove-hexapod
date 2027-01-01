@@ -51,10 +51,12 @@ Good to know:
 - After 10 attempts without two equal readings, the battery value is the last one. Python tries forever.
 - The sonar measures once per request. gpiozero smooths over several readings, so values may vary more.
 - The IMU, LEDs and camera report "not supported yet" until stage 4b. Balance mode then only holds still.
+- **Low battery** (added after a cell of the servo pack was drained to 0.1 V): a thread reads both packs every second. After 5 readings in a row below 6.4 V (`src/server/power.rs`), it lands the robot, cuts the servo power and beeps every 30 s. Moves and balance mode are then ignored until `CMD_SERVOPOWER#1`; if the battery is still low, the power is cut again. It cannot switch off the Raspberry Pi, which goes on draining its own pack.
 - `params.json` is still not read. Only the LEDs need it, so it belongs to stage 4b.
 
 To check on the robot:
 
+- Whether the 6.4 V limit is too high: the voltage drops while walking, so a good battery might trigger it. Also what the servo voltage reads while GPIO 4 cuts the power.
 - Whether the servo chips keep their settings while the servo power is off. If not, they must be set up again on `CMD_SERVOPOWER#1`.
 - What GPIO 4 does when the program ends, that is, whether the servos keep power.
 - That `/dev/gpiochip0` is the chip with the header pins.
@@ -198,6 +200,7 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 - The Python behaviour is reproduced first. Bugs are fixed afterwards, in separate commits.
 - Gait speed is limited to 2-10, the documented range. This differs from Python on purpose: lower values act as 2 and higher values as 10.
 - `CMD_SERVOPOWER#0` also ends any walk or balancing. This differs from Python on purpose, so that the robot does not walk on when the power returns.
+- A low battery ends any movement and cuts the servo power. Python only beeps when a client asks for the voltage, but the batteries have no protection of their own.
 
 ## Compatibility contract
 

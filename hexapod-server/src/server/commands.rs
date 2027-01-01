@@ -1,10 +1,12 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use super::port::Port;
+use super::power::Power;
 use super::{buzzer, motion};
-use crate::hardware::{Battery, LedCommand, Leds, Pulse, Sonar, Switch};
+use crate::hardware::{LedCommand, Leds, Pulse, Sonar};
 use crate::motion::servo;
 use crate::protocol::{Command, LineBuffer, Reply, battery_volts, parse};
 use crate::rounding::round_to;
@@ -14,8 +16,6 @@ const LOW_BATTERY: [f64; 2] = [5.5, 6.0];
 
 /// Parts that only the command thread uses.
 pub struct Peripherals {
-    pub servo_power: Box<dyn Switch>,
-    pub battery: Box<dyn Battery>,
     pub sonar: Box<dyn Sonar>,
     pub leds: Box<dyn Leds>,
 }
@@ -23,6 +23,7 @@ pub struct Peripherals {
 pub struct Session {
     pub motion: Sender<motion::Message>,
     pub buzzer: Sender<buzzer::Message>,
+    pub power: Arc<Power>,
     pub peripherals: Peripherals,
 }
 
@@ -73,10 +74,10 @@ impl Session {
 
     /// A hardware error is logged and leaves out the reply.
     fn execute(&mut self, command: Command) -> Option<Reply> {
-        let Peripherals { servo_power, battery, sonar, leds } = &mut self.peripherals;
+        let Peripherals { sonar, leds } = &mut self.peripherals;
         let result = match command {
             Command::Motion(command) => {
-                let _ = self.motion.send(motion::Message::Command(command));
+                self.power.send_motion(command, &self.motion);
                 Ok(())
             }
             Command::Head { channel, angle } => {
@@ -91,18 +92,10 @@ impl Session {
                 let _ = self.buzzer.send(buzzer::Message::Set(on));
                 Ok(())
             }
-            Command::ServoPower(on) => {
-                // First the power, which must not wait for anything.
-                let result = servo_power.set(on);
-                if !on {
-                    // The robot must not walk on when the power returns.
-                    let _ = self.motion.send(motion::Message::Abandon);
-                }
-                result
-            }
+            Command::ServoPower(on) => self.power.set_servos(on, &self.motion),
             Command::LedColor(color) => leds.command(LedCommand::Color(color)),
             Command::LedMode(mode) => leds.command(LedCommand::Mode(mode)),
-            Command::Power => match battery.read() {
+            Command::Power => match self.power.read_battery() {
                 Ok(readings) => {
                     let volts = readings.map(|reading| round_to(battery_volts(reading), 2));
                     if volts[0] < LOW_BATTERY[0] || volts[1] < LOW_BATTERY[1] {

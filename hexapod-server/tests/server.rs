@@ -20,6 +20,8 @@ use hexapod_server::server::{Config, LOST_AFTER, PointsFile, Server};
 use serde_json::Value;
 
 const FAST: Duration = Duration::from_millis(2);
+/// For tests that are not about the battery monitor.
+const NEVER: Duration = Duration::from_secs(3600);
 const PATIENCE: Duration = Duration::from_secs(5);
 
 struct Robot {
@@ -32,10 +34,10 @@ struct Robot {
 
 impl Robot {
     fn start(readings: Readings) -> Self {
-        Self::start_at(Ipv4Addr::LOCALHOST, readings)
+        Self::start_with(readings, NEVER)
     }
 
-    fn start_at(address: Ipv4Addr, readings: Readings) -> Self {
+    fn start_with(readings: Readings, battery_check: Duration) -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!("hexapod-{}-{}.txt", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
         let points = std::env::temp_dir().join(name);
@@ -44,7 +46,13 @@ impl Robot {
         let hardware = fake::hardware(readings, move |event| {
             let _ = sender.lock().unwrap().send(event);
         });
-        let config = Config { command_port: 0, video_port: 0, tick: FAST, ..Config::new(address.into()) };
+        let config = Config {
+            command_port: 0,
+            video_port: 0,
+            tick: FAST,
+            battery_check,
+            ..Config::new(Ipv4Addr::LOCALHOST.into())
+        };
         let calibration = Calibration::new([[140, 0, 0]; 6]);
         let server = Server::start(&config, calibration, PointsFile(points.clone()), hardware).unwrap();
         let robot = Self {
@@ -522,6 +530,86 @@ fn battery_warning() {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+}
+
+/// 5.9 V and 8 V
+const LOW_SERVOS: [u8; 2] = [100, 136];
+const LOW_PI: [u8; 2] = [136, 100];
+const FULL: [u8; 2] = [136, 136];
+const CHECK: Duration = Duration::from_millis(40);
+
+/// A low battery lands the robot before it cuts the power. Moves are ignored
+/// until the client switches the power on again.
+#[test]
+fn low_battery_cuts_the_servo_power() {
+    let stance = stance();
+    for low in [LOW_SERVOS, LOW_PI] {
+        let robot = Robot::start_with(Readings { battery: [low; 5].into(), ..Readings::default() }, CHECK);
+        let mut client = robot.connect();
+        client.send(WALK);
+        let mut last = Vec::new();
+        let mut beeped = false;
+        loop {
+            match robot.event() {
+                Event::Servos(pulses) => last = pulses,
+                Event::Buzzer(_) => beeped = true,
+                event => {
+                    assert_eq!(event, Event::ServoPower(false));
+                    break;
+                }
+            }
+        }
+        assert!(beeped);
+        assert_eq!(last, stance, "not landed when the power was cut");
+
+        client.send(WALK);
+        client.send("CMD_BALANCE#1\n");
+        client.sync();
+        while let Ok(event) = robot.events.recv_timeout(Duration::from_millis(300)) {
+            assert!(matches!(event, Event::Buzzer(_)), "{event:?}");
+        }
+        client.send("CMD_SERVOPOWER#1\n");
+        assert_eq!(robot.event(), Event::ServoPower(true));
+        assert!(robot.events.recv_timeout(Duration::from_millis(200)).is_err());
+        client.send(WALK);
+        robot.wait_until_walking();
+    }
+}
+
+/// It protects the battery without a client too, and again if the power is
+/// switched on while the battery is still low.
+#[test]
+fn low_battery_without_a_client() {
+    let robot = Robot::start_with(Readings { battery: [LOW_SERVOS; 500].into(), ..Readings::default() }, CHECK);
+    robot.wait_for(|event| *event == Event::ServoPower(false));
+    robot.connect().send("CMD_SERVOPOWER#1\n");
+    robot.wait_for(|event| *event == Event::ServoPower(true));
+    robot.wait_for(|event| *event == Event::ServoPower(false));
+}
+
+/// Short drops do not count, and neither does the voltage of the servos while
+/// the client has switched them off.
+#[test]
+fn battery_is_not_low() {
+    let drops = [[LOW_SERVOS; 4].as_slice(), &[FULL], &[LOW_SERVOS; 4], &[FULL], &[LOW_PI; 4]].concat();
+    let robot = Robot::start_with(Readings { battery: drops.into(), ..Readings::default() }, CHECK);
+    assert!(robot.events.recv_timeout(CHECK * 20).is_err());
+
+    let robot = Robot::start_with(Readings { battery: [[0, 136]; 20].into(), ..Readings::default() }, CHECK);
+    let mut client = robot.connect();
+    client.send("CMD_SERVOPOWER#0\n");
+    assert_eq!(robot.other_event(), Event::ServoPower(false));
+    assert!(robot.events.recv_timeout(CHECK * 15).is_err());
+}
+
+/// The Raspberry Pi drains its battery also while the servos are off.
+#[test]
+fn low_pi_battery_without_servo_power() {
+    let robot = Robot::start_with(Readings { battery: [LOW_PI; 100].into(), ..Readings::default() }, CHECK);
+    let mut client = robot.connect();
+    client.send("CMD_SERVOPOWER#0\n");
+    robot.wait_for(|event| *event == Event::ServoPower(false));
+    assert_eq!(robot.event(), Event::Buzzer(true));
 }
 
 /// The client's buzzer button works during a warning.
