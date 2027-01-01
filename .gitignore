@@ -1,0 +1,4 @@
+.venv/
+__pycache__/
+hexapod-server/target/
+hexapod-server/.record-work/

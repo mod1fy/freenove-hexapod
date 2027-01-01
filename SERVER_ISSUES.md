@@ -30,6 +30,7 @@ Nothing has been tested on a Raspberry Pi or a real robot.
 | 15 | [Gait cycles cannot be interrupted](#15-gait-cycles-cannot-be-interrupted) | High | Code reading, timing estimated |
 | 16 | [Low-battery beeps block commands](#16-low-battery-beeps-block-commands) | Low | Code reading |
 | 17 | [No authentication](#17-no-authentication) | Depends on network | Code reading |
+| 18 | [Roll and pitch names are swapped between files](#18-roll-and-pitch-names-are-swapped-between-files) | Low | Code reading |
 
 ## Critical bugs
 
@@ -142,6 +143,25 @@ The UI starts the server automatically, then `-t` starts it again. `SO_REUSEPORT
 
 **Fix:** skip the second start if the server is already running, and use `SO_REUSEADDR`.
 
+### 18. Roll and pitch names are swapped between files
+
+**Where:** `imu.py:122-128,141`, `control.py:274-283,322-325`
+
+`update_imu_state()` returns pitch, roll, yaw, but both callers unpack the result as roll, pitch, yaw.
+
+In balance mode this appears to be a naming problem only. The two files use different axis conventions:
+
+| Rotation about | Name in `imu.py` | Name in `control.py` |
+|---|---|---|
+| X | roll | pitch |
+| Y | pitch | roll |
+
+The swapped unpacking therefore sends each angle to the matching axis. Changing only the return order or only the unpacking would swap the balance axes. This assumes the IMU's X and Y axes line up with the robot's, which has not been checked on the robot.
+
+The test code at the end of `imu.py` does print the two angles under the wrong names.
+
+**Fix:** use one axis convention in both files, or name the values by axis (`about_x`, `about_y`), without changing which angle drives which axis. Check by tilting the robot about one axis at a time.
+
 ## Bottlenecks
 
 ### 13. Busy loops use 100% CPU
@@ -191,5 +211,5 @@ Anyone who can reach ports 5002 and 8002 on the Wi-Fi interface can control the 
 1. Issues 1-3: safety and recovery.
 2. Issues 4, 5, 6 and 13: these share the same command-handling code.
 3. Issue 15, so the robot stops promptly.
-4. Issues 7-9: balance mode. Retest on the robot, because the tuning may change.
+4. Issues 7-9 and 18: balance mode. Retest on the robot, because the tuning may change.
 5. The rest.

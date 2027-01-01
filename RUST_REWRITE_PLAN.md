@@ -1,0 +1,318 @@
+# Rust server rewrite plan
+
+Goal: replace the Python server in `Freenove_Big_Hexapod_Robot_Kit_for_Raspberry_Pi/Code/Server` with a Rust server that existing clients can use unchanged, and fix the problems listed in [SERVER_ISSUES.md](SERVER_ISSUES.md).
+
+Based on reading the code at submodule commit `b7d228c`. Stage 1 has run the Python code on a PC with fake hardware; nothing has been run on the robot. Items marked **(check)** are assumptions to confirm before relying on them.
+
+## How to use this document
+
+Each stage is done in its own session. At the start of a session:
+
+1. Read this document and [SERVER_ISSUES.md](SERVER_ISSUES.md), including the handoff log below.
+2. Check that the previous stage is done and its outputs exist.
+3. Work only on your stage. Record anything that belongs to another stage in the handoff log.
+4. Never edit the Freenove submodule.
+
+Before finishing, run the stage's "Done when" check, tick its boxes, and update the status table and handoff log. If a check could not be run, say so there.
+
+Run the stages in order, because each one needs the previous one's output.
+
+## Status
+
+| Stage | State | Branch or commit |
+|---|---|---|
+| 1. Record the Python behaviour | Done | Not committed yet |
+| 2. Port the protocol and motion maths | Not started | |
+| 3. Add the server | Not started | |
+| 4a. Servos and basic hardware | Not started | |
+| 4b. IMU, LEDs and camera | Not started | |
+| 5. Switch over | Not started | |
+
+### Handoff log
+
+Newest first. For each stage, note deviations from the plan, surprises, unfinished work, and anything the next session needs to know.
+
+#### Stage 1
+
+Done on a PC with Python 3.14.10 and numpy 2.5.5. Two runs gave identical files and the submodule is unchanged. The format, and what the recordings cannot show, are in `hexapod-server/tests/fixtures/README.md`.
+
+Deviations:
+
+- Added a fake `rpi_ws281x`, because `led.py` imports it for every PCB version. This also made it cheap to record PCB v1 LEDs.
+- The Python environment is `.venv/` in the repository root (not in git).
+- Network cases also cover the video framing on port 8002.
+
+Found while recording, for stage 2:
+
+- Gaits other than `1` and `2` do not walk at all. The contract table said they act as gait 2; corrected.
+- The gait speed is not limited. Speeds above 10 give very short cycles, and from 12 (gait 1) or 13 (gait 2) the robot does not step. Decide whether to limit it to 2-10. The recordings include speeds 1, 11, 12 and 14.
+- Changing to a different kind of motion command first writes one extra frame at the old position, to un-relax the servos. `CMD_MOVE` with x and y at `0` does not, even when it turns.
+- Some moves within the allowed limits still put a foot out of range, so frames are skipped: for example gait 2, speed 10, x 25, y -25.
+- Cases marked "(issue N)" and lines of type `error` record bugs. Do not reproduce those from issues 3, 5 and 6.
+- Posture and balance use numpy numbers, whose `round(x, 2)` handles exact ties differently from Python's. No recorded foot position is affected, so the usual rounding is fine.
+
+For stage 4b: `led.py` detects the Pi model itself and ignores `Pi_Version` in `params.json`.
+
+## Inputs and outputs
+
+| Stage | Needs | Leaves behind |
+|---|---|---|
+| 1 | Python source, Python with `numpy` | `tools/record.py`, recordings, a description of their format |
+| 2 | Recordings | Protocol and motion library, replay tests |
+| 3 | Library; a PC that can run the Python client | Working server, hardware traits, fake hardware |
+| 4a | Server, robot, Pi model | Pi build, servo, battery, buzzer and sonar drivers, tuned frame tick |
+| 4b | Stage 4a, robot, PCB version | IMU, LED and camera drivers, tuned balance |
+| 5 | Tested server | systemd service, install and rollback instructions |
+
+## Conventions
+
+Paths are relative to `hexapod-server/`.
+
+| Path | Contents |
+|---|---|
+| `src/lib.rs` | Library: protocol, motion, server, hardware traits |
+| `src/main.rs` | Thin program that starts the server |
+| `tools/record.py` | Recording script |
+| `tests/fixtures/` | Recordings, one JSON Lines file per scenario, plus a `README.md` describing the format |
+| `tests/` | Replay and server tests |
+
+Build with `cargo build` and test with `cargo test`. Fill in the rest once they work:
+
+| Task | Command |
+|---|---|
+| Regenerate the recordings | From the repository root: `.venv/bin/python hexapod-server/tools/record.py` (setup is in `tests/fixtures/README.md`) |
+| Check the recordings are up to date | The same with `--check` |
+| Run with fake hardware | _stage 3_ |
+| Build for the Pi | _stage 4a_ |
+
+## Decisions
+
+- The Rust code goes in `hexapod-server/` in this repo. The Freenove folder is a submodule and stays untouched.
+- One program, using plain threads and channels. There is one client at a time, so async adds little.
+- One thread owns all motion and servo output.
+- Hardware sits behind traits, with a fake version for running on a PC.
+- The Qt server window is replaced by a systemd service.
+- The Python behaviour is reproduced first. Bugs are fixed afterwards, in separate commits.
+
+## Compatibility contract
+
+Where the code and `robot_control_communication_protocol.md` disagree, follow the code.
+
+### Ports
+
+| Port | Format |
+|---|---|
+| 5002 | UTF-8 text commands, `CMD_X#arg#arg\n` |
+| 8002 | Repeated JPEG frames (400x300), each preceded by its length as a 4-byte little-endian unsigned integer |
+
+Both listen on the `wlan0` address by default.
+
+### Commands
+
+| Command | Behaviour to keep |
+|---|---|
+| `CMD_MOVE#gait#x#y#speed#angle` | Gait `1` or `2`; any other gait does not walk. Speed is not limited. x and y limited to ±35. Repeats until replaced, except when x and y are both `0`: then it runs once. |
+| `CMD_POSITION#x#y#z` | x and y limited to ±40, z to ±20. Changes the body height used by later commands. |
+| `CMD_ATTITUDE#roll#pitch#yaw` | Each limited to ±15 |
+| `CMD_BALANCE#0\|1` | Starts or stops balance mode |
+| `CMD_CALIBRATION` | Resets to the calibration pose and disables auto-relax until the next motion command. Not in the protocol document. |
+| `CMD_CALIBRATION#one..six#x#y#z` | Sets one leg's calibration |
+| `CMD_CALIBRATION#save` | Writes `point.txt` |
+| `CMD_HEAD#channel#angle` | Uses servo angles (0-180), not the documented -90 to 90 |
+| `CMD_CAMERA#x#y` | x limited to 50-180, y to 0-180 |
+| `CMD_LED#r#g#b` | Sets the colour and restarts the current mode |
+| `CMD_LED_MOD#0..5` | Sets the mode. `0` turns the LEDs off but keeps the previous mode. |
+| `CMD_BUZZER#0\|1` | `1` is on |
+| `CMD_SONIC` | Replies `CMD_SONIC#<cm>\n`, one decimal |
+| `CMD_POWER` | Replies `CMD_POWER#<v1>#<v2>\n`, in Python float format (`8.0`, not `8` or `8.00`) |
+| `CMD_RELAX` | Toggles between relaxed and active |
+| `CMD_SERVOPOWER#0\|1` | `0` cuts servo power immediately (GPIO4 high) |
+
+Servos also relax after 10 seconds without a motion command.
+
+### Files and options
+
+- `point.txt`: six lines of three tab-separated integers. Accept trailing tabs.
+- `params.json`: `Pcb_Version` and `Pi_Version`, each 1 or 2. If it is missing, exit with a clear error instead of prompting.
+- The server always runs without a UI. The Python `-t` and `-n` options are not carried over.
+
+## Architecture
+
+```text
+5002 -> line buffer -> parser -> typed Command -+-> motion thread -> servos + IMU
+                                                +-> LED thread
+                                                +-> buzzer / battery / sonar
+8002 <- latest JPEG frame <- camera
+```
+
+- **Motion:** a state machine that advances one frame per tick, so it can react to new commands between frames.
+- **Command queue:** blocking and ordered. Consecutive position or attitude updates collapse to the newest. Calibration commands are never dropped. A stop replaces any pending move.
+- **PCA9685 access:** the head servos share a chip with leg servos, so all servo writes go through one owner.
+- **Video:** a slow client skips frames instead of building up delay.
+
+### Hardware
+
+| Part | Connection | Approach |
+|---|---|---|
+| Servos (2x PCA9685) | I2C `0x40`, `0x41` | Linux I2C interface, block writes |
+| IMU (MPU6050) | I2C `0x68` | Linux I2C interface |
+| Battery (ADS7830) | I2C `0x48` | Linux I2C interface, with a retry limit |
+| Servo power, buzzer | GPIO 4, 17 | Linux GPIO character device |
+| Sonar | GPIO 27 trigger, 22 echo | Kernel edge timestamps, with a timeout |
+| LEDs, PCB v2 | SPI0 | Linux SPI interface |
+| LEDs, PCB v1 (not supported on Pi 5) | PWM | `rpi_ws281x` C library, probably needs root **(check)** |
+| Camera | CSI | `rpicam-vid` child process producing MJPEG, split into frames **(check options and JPEG format)** |
+
+These Linux interfaces should cover the Pi 5 as well **(check)**.
+
+## Code facts that are easy to miss
+
+**Servo channels.** Channels 0-15 are on `0x41`. Channels 16-31 are on `0x40`, as channel minus 16.
+
+| Leg | Joint 1 | Joint 2 | Joint 3 |
+|---|---|---|---|
+| 1 | 15 | 14 | 13 |
+| 2 | 12 | 11 | 10 |
+| 3 | 9 | 8 | **31** |
+| 4 | 22 | 23 | **27** |
+| 5 | 19 | 20 | 21 |
+| 6 | 16 | 17 | 18 |
+
+The head uses channels 0 and 1.
+
+**Motion:**
+
+- `update_imu_state()` returns pitch, roll, yaw, but the caller names them roll, pitch, yaw. Keep which angle drives which axis; correcting the names on one side only would swap the balance axes (issue 18).
+- Every gait cycle restarts from the stored body position. Only the body height carries over between commands.
+- `CMD_MOVE` with x and y at `0` but a non-zero angle still turns the robot for one cycle.
+- Legs 1-3 and 4-6 convert joint angles to servo angles differently, because they are mirrored.
+- If any foot position is out of range, the whole frame is skipped, not just that leg.
+
+## Handling the known issues
+
+Numbers refer to [SERVER_ISSUES.md](SERVER_ISSUES.md).
+
+| Issue | Approach |
+|---|---|
+| 1. Clients cannot reconnect | Keep the listeners open; an empty read always ends the session |
+| 2. Keeps walking after a disconnect | Stop motion when the session ends. Use TCP keepalive to detect lost Wi-Fi; this needs no client change. |
+| 3. Malformed command kills a thread | The parser returns an error, which is logged, and the command is ignored |
+| 4. Commands lost during a movement | Command queue |
+| 5. Split commands dropped | Buffer until `\n`, with a maximum line length |
+| 6. `CMD_BALANCE#0` never cleared | Typed commands are consumed once; balance off is a state change |
+| 7. Recalibration has no effect | Apply the new offsets |
+| 8. Quaternion typo | Correct the term and calculate from the old values |
+| 9. Shared PID | One controller per axis |
+| 10. Feet jump at cycle end | Round the frame count to a multiple of 8 (gait 1) or 18 (gait 2), and ramp gait 1's first lift |
+| 11. Broken shutdown | One shutdown path: stop threads, close sockets, relax servos |
+| 12. Server starts twice | Only one start path |
+| 13. Busy loops | Blocking waits |
+| 14. Too many I2C writes | Register auto-increment; about 4 block writes per frame instead of 72 |
+| 15. Gait cannot be interrupted | Check for commands every frame; lower raised legs before stopping |
+| 16. Beeps block commands | Run beeps outside the command thread |
+| 17. No authentication | Cannot be fixed without changing clients. Keep to `wlan0` and a trusted network or VPN. |
+| 18. Roll and pitch names swapped | Name angles by axis (`about_x`, `about_y`) and keep the current mapping; confirm it on the robot in stage 4b |
+
+**Walking speed:** a Python frame takes an estimated 31 ms: 21 ms of I2C writes plus a 10 ms delay. Keeping only the delay could make the robot walk 2-3 times faster. Start with a fixed 30 ms tick and tune it on the robot.
+
+## Stages
+
+### 1. Record the Python behaviour
+
+Write `hexapod-server/tools/record.py`, which runs the unmodified Python code on a PC with fake hardware.
+
+- **Fake modules:**
+  - `smbus`: stores register writes and returns preset battery readings
+  - `mpu6050`: plays back fixed samples
+  - `gpiozero`: logs pin changes and returns a preset distance
+  - `spidev`: logs LED bytes
+  - `picamera2`, `libcamera`: empty stubs
+  - `rpi_ws281x`: logs LED colours
+- **Isolation:** run in a temporary copy with its own `point.txt` and `params.json`.
+- **Repeatability:** use a virtual clock for `time.sleep` and `time.time`. Call `condition_monitor()` and `receive_commands()` directly; the fakes supply input and raise an exception to end the loops.
+- **Output:** after each `set_leg_angles()`, save one JSON line with foot positions, leg angles and final PWM register values.
+
+Scenarios:
+
+- [x] Leg maths: a grid of foot positions, including unreachable ones
+- [x] Walking: both gaits, speeds 2-10, several directions and turning angles
+- [x] Position and attitude, at and beyond their limits
+- [x] Balance with preset IMU samples
+- [x] Calibration: each leg, save, and a non-zero `point.txt`
+- [x] Auto-relax
+- [x] Network: raw bytes in, exact replies out
+- [x] LEDs: first frames of each mode
+
+**Done when:** two runs produce identical files, and the submodule is unchanged.
+
+### 2. Port the protocol and motion maths
+
+- [ ] Command parser and reply formatting
+- [ ] Leg maths, calibration, posture, gaits
+- [ ] IMU filter and PID
+- [ ] Tests that replay the recordings
+
+Match Python's rounding: halves round to the nearest even number, and some intermediate values are rounded to two decimals.
+
+**Done when:** PWM values match exactly and foot positions match within a tiny tolerance.
+
+Then fix issues 7-10, one commit each, updating only the recordings each fix should affect. Gait 1 at speed 8 (48 frames) and gait 2 at speed 6 (108 frames) already have suitable frame counts, so rounding must not change them.
+
+### 3. Add the server
+
+- [ ] Command and video listeners
+- [ ] Motion thread, command queue and shutdown
+- [ ] Fake hardware mode with test video frames
+- [ ] Option to listen on another address, since a PC may have no `wlan0`
+- [ ] Tests for reconnecting, split and malformed commands, commands sent mid-movement, stopping mid-step, and lost connections
+
+Don't copy the Python threading and socket bugs; test for the correct behaviour instead.
+
+**Done when:** the unmodified Python client works against it on a PC, including reconnecting.
+
+### 4. Add the real hardware
+
+This stage is split into two sessions. Safety rules for both:
+
+- **Ask the user before running anything that can move the servos**, and wait for a clear yes. This includes starting the server, because it moves the legs to their start position.
+- Never run the Rust and Python servers at the same time.
+- Test with the robot supported and its legs off the ground first. Move to the ground only when the user agrees.
+- The user must be at the robot, with a way to cut power within reach.
+
+#### 4a. Servos and basic hardware
+
+- [ ] Build for the Pi
+- [ ] Battery (moves nothing, so it checks I2C safely)
+- [ ] Servo power, then servos
+- [ ] Buzzer and sonar
+- [ ] Measure I2C time per frame; try 400 kHz if every device works reliably
+- [ ] Tune the frame tick
+
+**Done when:** the robot walks like it does with the Python server, and stop, disconnect and lost Wi-Fi all stop it on the ground.
+
+#### 4b. IMU, LEDs and camera
+
+- [ ] IMU: tilt about one axis at a time to confirm the axis mapping (issue 18)
+- [ ] Balance, retuned
+- [ ] LEDs
+- [ ] Camera
+
+**Done when:** balance, every LED mode and video work with the unmodified Python client.
+
+### 5. Switch over
+
+- [ ] systemd service
+- [ ] Install and rollback instructions
+- [ ] Keep the Python server as a fallback; never run both at once
+
+**Done when:** the server starts at boot and survives an extended test run.
+
+## Open questions
+
+- Which Raspberry Pi model? Needed before stage 4a.
+- Which PCB version? Needed before stage 4b, for the LEDs.
+- Is the Freenove phone app used? If so, test it too; its source is not in this repo.
+
+## What the PC tests cannot prove
+
+Real I2C timing, camera output, sensor noise and physical movement can only be checked on the robot, in stage 4.
