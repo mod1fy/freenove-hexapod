@@ -43,6 +43,28 @@ PATCHES = [
         "self.imu.Error_value_accel_data, self.imu.Error_value_gyro_data =",
         "self.imu.error_accel_data, self.imu.error_gyro_data =",
     ),
+    # Issue 8: update the quaternion from its old values, with the right last term.
+    (
+        "imu.py",
+        "        self.quaternion_w += (-self.quaternion_x",
+        "        w, x, y, z = self.quaternion_w, self.quaternion_x, self.quaternion_y, self.quaternion_z\n"
+        "        self.quaternion_w += (-self.quaternion_x",
+    ),
+    (
+        "imu.py",
+        "(self.quaternion_w * gyro_x + self.quaternion_y * gyro_z - self.quaternion_z * gyro_y)",
+        "(w * gyro_x + y * gyro_z - z * gyro_y)",
+    ),
+    (
+        "imu.py",
+        "(self.quaternion_w * gyro_y - self.quaternion_x * gyro_z + self.quaternion_z * gyro_x)",
+        "(w * gyro_y - x * gyro_z + z * gyro_x)",
+    ),
+    (
+        "imu.py",
+        "(self.quaternion_w * gyro_z + self.quaternion_x * gyro_y - self.quaternion_y * self.quaternion_x)",
+        "(w * gyro_z + x * gyro_y - y * gyro_x)",
+    ),
 ]
 
 

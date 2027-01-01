@@ -108,12 +108,12 @@ impl ImuFilter {
         gy += PROPORTIONAL_GAIN * error[1] + self.integral_error[1];
         gz += PROPORTIONAL_GAIN * error[2] + self.integral_error[2];
 
-        // As in Python: later lines use new values, and the last term of z
-        // should be `y * gx` (issue 8).
-        w += (-x * gx - y * gy - z * gz) * HALF_TIME_STEP;
-        x += (w * gx + y * gz - z * gy) * HALF_TIME_STEP;
-        y += (w * gy - x * gz + z * gx) * HALF_TIME_STEP;
-        z += (w * gz + x * gy - y * x) * HALF_TIME_STEP;
+        let change =
+            [-x * gx - y * gy - z * gz, w * gx + y * gz - z * gy, w * gy - x * gz + z * gx, w * gz + x * gy - y * gx];
+        w += change[0] * HALF_TIME_STEP;
+        x += change[1] * HALF_TIME_STEP;
+        y += change[2] * HALF_TIME_STEP;
+        z += change[3] * HALF_TIME_STEP;
 
         let norm = (w * w + x * x + y * y + z * z).sqrt();
         [w, x, y, z] = [w, x, y, z].map(|value| value / norm);
