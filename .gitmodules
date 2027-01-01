@@ -1,0 +1,3 @@
+[submodule "Freenove_Big_Hexapod_Robot_Kit_for_Raspberry_Pi"]
+	path = Freenove_Big_Hexapod_Robot_Kit_for_Raspberry_Pi
+	url = git@github.com:Freenove/Freenove_Big_Hexapod_Robot_Kit_for_Raspberry_Pi.git
