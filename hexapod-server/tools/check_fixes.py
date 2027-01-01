@@ -65,6 +65,18 @@ PATCHES = [
         "(self.quaternion_w * gyro_z + self.quaternion_x * gyro_y - self.quaternion_y * self.quaternion_x)",
         "(w * gyro_z + x * gyro_y - y * gyro_x)",
     ),
+    # Issue 9: one PID controller per axis.
+    (
+        "control.py",
+        "        self.pid_controller = Incremental_PID(0.500, 0.00, 0.0025)\n",
+        "        self.pid_controller = Incremental_PID(0.500, 0.00, 0.0025)\n"
+        "        self.pid_controller_2 = Incremental_PID(0.500, 0.00, 0.0025)\n",
+    ),
+    (
+        "control.py",
+        "pitch = self.pid_controller.pid_calculate(pitch)",
+        "pitch = self.pid_controller_2.pid_calculate(pitch)",
+    ),
 ]
 
 

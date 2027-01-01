@@ -57,7 +57,8 @@ pub struct BalanceTrace {
 pub struct Engine {
     calibration: Calibration,
     imu: ImuFilter,
-    pid: Pid,
+    pid_x: Pid,
+    pid_y: Pid,
     /// The only part of a position that later commands keep.
     body_height: f64,
     feet: Feet,
@@ -108,7 +109,8 @@ impl Engine {
         let mut engine = Self {
             calibration,
             imu: ImuFilter::new(offsets),
-            pid: Pid::new(0.5, 0.0, 0.0025),
+            pid_x: Pid::new(0.5, 0.0, 0.0025),
+            pid_y: Pid::new(0.5, 0.0, 0.0025),
             body_height: posture::START_HEIGHT,
             feet: NEUTRAL_FEET,
             pending: VecDeque::new(),
@@ -268,9 +270,8 @@ impl Engine {
 
     fn balance_frame(&mut self, sample: &ImuSample) -> Output {
         let tilt = self.imu.update(sample);
-        // As in Python, both axes share one controller (issue 9).
-        let correct_y = self.pid.update(tilt.about_y);
-        let correct_x = self.pid.update(tilt.about_x);
+        let correct_y = self.pid_y.update(tilt.about_y);
+        let correct_x = self.pid_x.update(tilt.about_x);
         let points = posture::tilted(correct_x, correct_y, 0.0, self.body_height);
         self.feet = posture::to_leg_coordinates(&points);
         let mut frame = self.frame();

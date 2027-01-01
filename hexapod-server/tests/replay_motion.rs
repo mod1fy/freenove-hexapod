@@ -36,8 +36,8 @@ fn intended_change(file: &str, case: &str) -> Option<&'static str> {
         ("walking.jsonl", _) if case.ends_with("(outside 2-10)") => Some("gait speed limit"),
         // Nothing moves, so there is no error to correct.
         ("balance.jsonl", "still") => None,
-        ("balance.jsonl", "different offsets at start and entry") => Some("issues 7 and 8"),
-        ("balance.jsonl", _) => Some("issue 8"),
+        ("balance.jsonl", "different offsets at start and entry") => Some("issues 7, 8 and 9"),
+        ("balance.jsonl", _) => Some("issues 8 and 9"),
         _ => None,
     }
 }
