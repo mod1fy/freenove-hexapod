@@ -35,7 +35,7 @@ pub fn serve(port: &Port, mut session: Session) {
             Err(error) => eprintln!("command client lost: {error}"),
         }
         // Nobody is left who could stop the robot or the noise.
-        let _ = session.motion.send(motion::Message::ClientGone);
+        let _ = session.motion.send(motion::Message::Abandon);
         let _ = session.buzzer.send(buzzer::Message::Set(false));
     });
 }
@@ -91,7 +91,15 @@ impl Session {
                 let _ = self.buzzer.send(buzzer::Message::Set(on));
                 Ok(())
             }
-            Command::ServoPower(on) => servo_power.set(on),
+            Command::ServoPower(on) => {
+                // First the power, which must not wait for anything.
+                let result = servo_power.set(on);
+                if !on {
+                    // The robot must not walk on when the power returns.
+                    let _ = self.motion.send(motion::Message::Abandon);
+                }
+                result
+            }
             Command::LedColor(color) => leds.command(LedCommand::Color(color)),
             Command::LedMode(mode) => leds.command(LedCommand::Mode(mode)),
             Command::Power => match battery.read() {

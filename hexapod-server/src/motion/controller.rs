@@ -46,8 +46,8 @@ impl Controller {
         self.queue.push_back(command);
     }
 
-    /// Ends any walk or balancing, because nobody is in control any more. Does
-    /// not move a robot that is standing still. Of the waiting commands, only
+    /// Ends any walk or balancing, because nobody is in control any more or the
+    /// servos have no power. Does not move a robot that is standing still. Of the waiting commands, only
     /// calibration is still carried out.
     pub fn abandon(&mut self, now: Duration) {
         use MotionCommand::{CalibrateLeg, CalibrationPose, SaveCalibration};

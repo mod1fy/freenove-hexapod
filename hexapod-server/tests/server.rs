@@ -358,6 +358,54 @@ fn balance_over_the_network() {
     assert!(robot.events.recv_timeout(Duration::from_millis(300)).is_err(), "still balancing");
 }
 
+/// Cutting the servo power ends any movement, so that the robot does not go on
+/// when the power returns. Python walks on.
+#[test]
+fn servo_power_off_ends_movements() {
+    let stance = stance();
+    for movement in [WALK, "CMD_MOVE#2#0#35#2#0\n", "CMD_MOVE#1#0#0#2#10\n", "CMD_BALANCE#1\n"] {
+        let robot = Robot::start(Readings::default());
+        let mut client = robot.connect();
+        client.send(movement);
+        robot.wait_until_walking();
+        // The position is dropped with the movement.
+        client.send("CMD_POSITION#0#0#20\nCMD_SERVOPOWER#0\n");
+        assert_eq!(robot.other_event(), Event::ServoPower(false));
+        client.sync();
+        let mut frames = Vec::new();
+        while let Ok(event) = robot.events.recv_timeout(Duration::from_millis(300)) {
+            let Event::Servos(pulses) = event else { panic!("{movement}: {event:?}") };
+            frames.push(pulses);
+        }
+        assert!(frames.len() <= 45, "{movement}: {} frames without power", frames.len());
+        if movement.starts_with("CMD_MOVE") {
+            assert_eq!(frames.last(), Some(&stance), "{movement}");
+        }
+
+        client.send("CMD_SERVOPOWER#1\n");
+        assert_eq!(robot.event(), Event::ServoPower(true));
+        let next = robot.events.recv_timeout(Duration::from_millis(300));
+        assert!(next.is_err(), "{movement} goes on when the power returns: {next:?}");
+
+        client.send(WALK);
+        robot.wait_until_walking();
+    }
+}
+
+/// Calibration is the exception: it is still saved.
+#[test]
+fn servo_power_off_keeps_calibration() {
+    let robot = Robot::start(Readings::default());
+    let mut client = robot.connect();
+    client.send("CMD_MOVE#1#0#0#2#10\n");
+    robot.wait_until_walking();
+    client.send("CMD_CALIBRATION#one#140#0#5\nCMD_CALIBRATION#save\nCMD_SERVOPOWER#0\n");
+    client.sync();
+    robot.wait_until_still(PATIENCE);
+    let saved = std::fs::read_to_string(&robot.points).unwrap();
+    assert!(saved.starts_with("140\t0\t5\n"), "{saved}");
+}
+
 // --- Connections ------------------------------------------------------------
 
 /// Issue 1
