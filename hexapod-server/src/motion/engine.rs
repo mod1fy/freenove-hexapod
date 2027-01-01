@@ -248,7 +248,7 @@ impl Engine {
             Balance::Measure(samples) => {
                 samples.extend(sample);
                 if samples.len() >= CALIBRATION_SAMPLES {
-                    // As in Python, the result is not used (issue 7).
+                    self.imu.set_offsets(ImuOffsets::measure(samples));
                     *phase = Balance::SettleAfter { until: now + SETTLE_AFTER };
                 }
                 Output::Idle

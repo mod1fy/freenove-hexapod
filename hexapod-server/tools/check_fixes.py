@@ -37,6 +37,12 @@ PATCHES = [
         "        gait = data[1]\n",
         "        gait = data[1]\n        data = data[:4] + [str(self.restrict_value(int(data[4]), 2, 10))] + data[5:]\n",
     ),
+    # Issue 7: use the offsets measured on entering balance mode.
+    (
+        "control.py",
+        "self.imu.Error_value_accel_data, self.imu.Error_value_gyro_data =",
+        "self.imu.error_accel_data, self.imu.error_gyro_data =",
+    ),
 ]
 
 

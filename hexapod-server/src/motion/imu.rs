@@ -76,6 +76,10 @@ impl ImuFilter {
         }
     }
 
+    pub fn set_offsets(&mut self, offsets: ImuOffsets) {
+        self.offsets = offsets;
+    }
+
     pub fn update(&mut self, sample: &ImuSample) -> Tilt {
         let [mut ax, mut ay, mut az]: [f64; 3] =
             std::array::from_fn(|axis| self.accel[axis].update(sample.accel[axis] - self.offsets.accel[axis]));
