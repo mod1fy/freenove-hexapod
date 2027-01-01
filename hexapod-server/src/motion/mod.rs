@@ -3,15 +3,18 @@
 //! Distances are in mm and angles in degrees unless noted.
 
 mod calibration;
+mod controller;
 mod engine;
 mod gait;
 mod imu;
+mod landing;
 mod leg;
 mod pid;
 mod posture;
 pub mod servo;
 
 pub use calibration::{Calibration, PointsError};
+pub use controller::Controller;
 pub use engine::{BalanceTrace, Engine, Frame, Output};
 pub use imu::{CALIBRATION_SAMPLES, ImuOffsets, ImuSample};
 pub use leg::coordinate_to_angle;

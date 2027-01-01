@@ -22,8 +22,8 @@ Run the stages in order, because each one needs the previous one's output.
 | Stage | State | Branch or commit |
 |---|---|---|
 | 1. Record the Python behaviour | Done | `fede537` |
-| 2. Port the protocol and motion maths | Done | `7a43d18` |
-| 3. Add the server | Not started | |
+| 2. Port the protocol and motion maths | Done | `491586e` |
+| 3. Add the server | Done | `stage-3-server` |
 | 4a. Servos and basic hardware | Not started | |
 | 4b. IMU, LEDs and camera | Not started | |
 | 5. Switch over | Not started | |
@@ -31,6 +31,36 @@ Run the stages in order, because each one needs the previous one's output.
 ### Handoff log
 
 Newest first. For each stage, note deviations from the plan, surprises, unfinished work, and anything the next session needs to know.
+
+#### Stage 3
+
+The server works with fake hardware. The unmodified Python client passes `tools/check_client.py`, which operates its real window, including three connections in a row. A lost network was tested by switching off the interface in a network namespace: the robot stood still after about 5.5 s. Nothing has run on the robot.
+
+How it behaves, where the plan left it open:
+
+- **Stopping:** raised legs go down first (8 frames), then legs away from the normal stance step back to it, three at a time. This takes at most 40 frames, about 1.2 s. A stop, `CMD_RELAX`, a disconnect and a shutdown all do this, at any moment.
+- **Other commands while walking:** position, attitude, balance and calibration also end a walk this way, but let a turn on the spot finish. A new move with the same gait waits for the end of the cycle, as in Python, because the client sends many while the joystick is dragged. At speed 2 that can take 4-5 s. A change of gait lands in between.
+- **After a turn on the spot,** gait 1 no longer leaves legs 2, 4 and 6 in the air.
+- **Waiting moves:** only the newest is kept, like positions and attitudes.
+- **Disconnect:** also ends balance mode and turns the buzzer off. A robot that is standing still does not move. Waiting commands are dropped, except calibration.
+- **A second client** can connect but is served only when the first one has gone.
+- **Lost connection:** after 5 s (`LOST_AFTER`), using TCP keepalive and the TCP user timeout.
+- **Battery warning:** requests during a warning do not add beeps. `CMD_BUZZER` ends it.
+- **Failing threads:** a panic ends the whole program, so systemd can restart it.
+
+Also changed: a turn on the spot with an unknown gait used to block auto-relax.
+
+For stages 4a and 4b:
+
+- Implement the traits in `src/hardware/mod.rs` and create a `Hardware` in `main.rs`, which now refuses to start without `--fake`. `fake.rs` shows a minimal version of each.
+- `params.json` is not read yet. Only the hardware needs it.
+- `servo_power` is `true` when the servos have power, which is GPIO4 low.
+- A whole leg frame arrives in one `Servos::write()` call, so it can be split into block writes.
+- The frame tick is `TICK` in `src/server/mod.rs`, 30 ms. Balance mode uses it too, but Python waits 20 ms there, so check this when tuning balance.
+- `Battery` and `Sonar` are read in the command thread, so they must return quickly.
+- The LED effects do not exist yet. `Leds::command()` gets the command and must return at once, so the effects need their own thread. Python stops the effect when the client leaves; the server does not tell `Leds` about that.
+- `CMD_SERVOPOWER#0` does not end a walk, as in Python: the robot walks on when the power returns.
+- On the robot, check that stopping mid-step is stable, and that 5 s is long enough for normal Wi-Fi dropouts.
 
 #### Stage 2
 
@@ -95,11 +125,16 @@ Paths are relative to `hexapod-server/`.
 | Path | Contents |
 |---|---|
 | `src/protocol/` | Line buffer, command parser, replies |
-| `src/motion/` | Motion engine, leg maths, gaits, IMU filter, servo channels |
-| `src/server/`, `src/hardware/`, `src/leds/` | Later stages |
-| `src/main.rs` | Thin program that starts the server (stage 3) |
+| `src/motion/` | Motion engine, command queue, landing, leg maths, gaits, IMU filter, servo channels |
+| `src/server/` | Threads, sockets, `point.txt` |
+| `src/hardware/` | Hardware traits and the fake robot |
+| `src/leds/` | Stage 4b |
+| `src/main.rs` | Options, signals, starts the server |
+| `assets/test-video/` | Frames of the fake camera |
 | `tools/record.py` | Recording script |
 | `tools/check_fixes.py` | Compares fixed behaviour with Python code that has the same fixes |
+| `tools/check_client.py` | Operates the unmodified Python client against the server |
+| `tools/test_lost_connection.sh` | Runs the lost-network test in its own network namespace |
 | `tests/common/` | Reads, replays and compares recordings |
 | `tests/fixtures/` | Recordings, one JSON Lines file per scenario, plus a `README.md` describing the format |
 | `tests/expected/` | Rust results for cases that a bug fix changed on purpose |
@@ -115,7 +150,9 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 | Check the recordings are up to date | The same with `--check` |
 | Check the fixes against patched Python | From the repository root: `.venv/bin/python hexapod-server/tools/check_fixes.py` |
 | Save new expected results | `UPDATE_EXPECTED=1 cargo test --test replay_motion` |
-| Run with fake hardware | _stage 3_ |
+| Run with fake hardware | `cargo run -- --fake --listen 127.0.0.1` |
+| Test a lost network | `tools/test_lost_connection.sh` |
+| Check with the Python client | `cargo build`, then `python3 tools/check_client.py` (packages are listed in the script) |
 | Build for the Pi | _stage 4a_ |
 
 ## Decisions
@@ -338,12 +375,12 @@ Then fix issues 7-10 in separate commits, following [Where Rust should differ fr
 
 ### 3. Add the server
 
-- [ ] Command and video listeners
-- [ ] Motion thread, command queue and shutdown
-- [ ] Fake hardware mode with test video frames
-- [ ] Option to listen on another address, since a PC may have no `wlan0`
-- [ ] Replay the `network` recordings over TCP
-- [ ] Tests for reconnecting, split and malformed commands, commands sent mid-movement, stopping mid-step, and lost connections
+- [x] Command and video listeners
+- [x] Motion thread, command queue and shutdown
+- [x] Fake hardware mode with test video frames
+- [x] Option to listen on another address, since a PC may have no `wlan0`
+- [x] Replay the `network` recordings over TCP
+- [x] Tests for reconnecting, split and malformed commands, commands sent mid-movement, stopping mid-step, and lost connections
 
 Don't copy the Python threading and socket bugs; test for the correct behaviour instead.
 
