@@ -21,7 +21,7 @@ Run the stages in order, because each one needs the previous one's output.
 
 | Stage | State | Branch or commit |
 |---|---|---|
-| 1. Record the Python behaviour | Done | Not committed yet |
+| 1. Record the Python behaviour | Done | `fede537` |
 | 2. Port the protocol and motion maths | Not started | |
 | 3. Add the server | Not started | |
 | 4a. Servos and basic hardware | Not started | |
@@ -45,7 +45,7 @@ Deviations:
 Found while recording, for stage 2:
 
 - Gaits other than `1` and `2` do not walk at all. The contract table said they act as gait 2; corrected.
-- The gait speed is not limited. Speeds above 10 give very short cycles, and from 12 (gait 1) or 13 (gait 2) the robot does not step. Decide whether to limit it to 2-10. The recordings include speeds 1, 11, 12 and 14.
+- The gait speed is not limited. Speeds above 10 give very short cycles, and from 12 (gait 1) or 13 (gait 2) the robot does not step. Decided: limit it to 2-10 (see Decisions). The recordings include speeds 1, 11, 12 and 14.
 - Changing to a different kind of motion command first writes one extra frame at the old position, to un-relax the servos. `CMD_MOVE` with x and y at `0` does not, even when it turns.
 - Some moves within the allowed limits still put a foot out of range, so frames are skipped: for example gait 2, speed 10, x 25, y -25.
 - Cases marked "(issue N)" and lines of type `error` record bugs. Do not reproduce those from issues 3, 5 and 6.
@@ -58,7 +58,7 @@ For stage 4b: `led.py` detects the Pi model itself and ignores `Pi_Version` in `
 | Stage | Needs | Leaves behind |
 |---|---|---|
 | 1 | Python source, Python with `numpy` | `tools/record.py`, recordings, a description of their format |
-| 2 | Recordings | Protocol and motion library, replay tests |
+| 2 | Recordings | Protocol and motion library, replay tests, expected results for fixed behaviour |
 | 3 | Library; a PC that can run the Python client | Working server, hardware traits, fake hardware |
 | 4a | Server, robot, Pi model | Pi build, servo, battery, buzzer and sonar drivers, tuned frame tick |
 | 4b | Stage 4a, robot, PCB version | IMU, LED and camera drivers, tuned balance |
@@ -74,6 +74,7 @@ Paths are relative to `hexapod-server/`.
 | `src/main.rs` | Thin program that starts the server |
 | `tools/record.py` | Recording script |
 | `tests/fixtures/` | Recordings, one JSON Lines file per scenario, plus a `README.md` describing the format |
+| `tests/expected/` | Rust results for cases that a bug fix changed on purpose |
 | `tests/` | Replay and server tests |
 
 Build with `cargo build` and test with `cargo test`. Fill in the rest once they work:
@@ -93,6 +94,7 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 - Hardware sits behind traits, with a fake version for running on a PC.
 - The Qt server window is replaced by a systemd service.
 - The Python behaviour is reproduced first. Bugs are fixed afterwards, in separate commits.
+- Gait speed is limited to 2-10, the documented range. This differs from Python on purpose: lower values act as 2 and higher values as 10.
 
 ## Compatibility contract
 
@@ -111,7 +113,7 @@ Both listen on the `wlan0` address by default.
 
 | Command | Behaviour to keep |
 |---|---|
-| `CMD_MOVE#gait#x#y#speed#angle` | Gait `1` or `2`; any other gait does not walk. Speed is not limited. x and y limited to ±35. Repeats until replaced, except when x and y are both `0`: then it runs once. |
+| `CMD_MOVE#gait#x#y#speed#angle` | Gait `1` or `2`; any other gait does not walk. Speed is limited to 2-10 (Python does not limit it). x and y limited to ±35. Repeats until replaced, except when x and y are both `0`: then it runs once. |
 | `CMD_POSITION#x#y#z` | x and y limited to ±40, z to ±20. Changes the body height used by later commands. |
 | `CMD_ATTITUDE#roll#pitch#yaw` | Each limited to ±15 |
 | `CMD_BALANCE#0\|1` | Starts or stops balance mode |
@@ -215,6 +217,41 @@ Numbers refer to [SERVER_ISSUES.md](SERVER_ISSUES.md).
 
 **Walking speed:** a Python frame takes an estimated 31 ms: 21 ms of I2C writes plus a 10 ms delay. Keeping only the delay could make the robot walk 2-3 times faster. Start with a fixed 30 ms tick and tune it on the robot.
 
+## Verification with the recordings
+
+The recordings in `tests/fixtures/` are the answer key. Their format is described in `tests/fixtures/README.md`.
+
+### Replay tests
+
+For each `case`, start a fresh motion engine with the recorded `point.txt`, replay the `command` and `idle` lines, and compare every frame in calculation order: `feet`, `raw` (leg maths only), `angles`, `pwm`. Report the case, frame and first field that differs, since that shows which calculation is wrong.
+
+Compare `feet`, `imu` and `pid` with a small tolerance, and everything else exactly.
+
+| Stage | Recordings | What they check |
+|---|---|---|
+| 2 | `leg_maths`, then `calibration`, `posture`, `walking`, `balance`, `auto_relax` | Motion maths, from simple to complex |
+| 2 | `network` | Parsing and exact replies |
+| 3 | `network` | The same bytes over a real TCP connection |
+| 4a | `walking`, `posture` | PWM values read back from the PCA9685 chips, with servo power off **(check that the chips still respond)** |
+| 4b | `leds`, `balance` | LED bytes; balance maths before retuning |
+
+### Where Rust should differ from Python
+
+**Bugs that are not copied (issues 3, 5 and 6):** cases marked "(issue N)" and `error` lines show the old failure. Test the correct result instead: for example, a bad command is ignored and the next one still works. Keep an explicit list of these cases in the tests, each with its reason.
+
+**Bugs that are copied first, then fixed (issues 7-10):** match Python fully and commit. Then, for each fix:
+
+1. Never change `tests/fixtures/`. The recorder can only reproduce the old Python behaviour.
+2. List the cases the fix may change. Any other difference fails the test.
+3. Check the fix independently, because Rust's own output cannot prove that Rust is right:
+   - **Gait (issue 10):** each foot ends the cycle where it started, with no large jumps between frames.
+   - **Balance (issues 7-9):** compare with a temporary copy of the Python code that has the same fix. Never edit the submodule.
+4. Then save the new Rust results in `tests/expected/`, to catch later regressions.
+
+### What the recordings cannot check
+
+Real timing, threads, reconnecting and stopping mid-step need their own tests in stage 3. Physical movement has to be checked on the robot.
+
 ## Stages
 
 ### 1. Record the Python behaviour
@@ -250,13 +287,22 @@ Scenarios:
 - [ ] Command parser and reply formatting
 - [ ] Leg maths, calibration, posture, gaits
 - [ ] IMU filter and PID
-- [ ] Tests that replay the recordings
+- [ ] Tests that replay the recordings, as described in [Verification with the recordings](#verification-with-the-recordings)
 
 Match Python's rounding: halves round to the nearest even number, and some intermediate values are rounded to two decimals.
 
-**Done when:** PWM values match exactly and foot positions match within a tiny tolerance.
+First match Python, apart from the bugs that are not copied, and commit.
 
-Then fix issues 7-10, one commit each, updating only the recordings each fix should affect. Gait 1 at speed 8 (48 frames) and gait 2 at speed 6 (108 frames) already have suitable frame counts, so rounding must not change them.
+Next, limit the gait speed to 2-10, in its own commit. Only the eight walking cases marked "(outside 2-10)" may change. They use the same move as the first cycle of the speed 2 and speed 10 cases, so the Python recordings can check them: speed 1 must match the first cycle of speed 2, and speeds 11, 12 and 14 the first cycle of speed 10, for the same gait.
+
+- [ ] Limit the gait speed
+
+Then fix issues 7-10 in separate commits, following [Where Rust should differ from Python](#where-rust-should-differ-from-python). Issue 10 needs two commits, in this order:
+
+- [ ] Round the frame count. Gait 1 at speed 8 (48 frames) and gait 2 at speed 6 (108 frames) already have suitable counts, so they must not change.
+- [ ] Ramp gait 1's first lift. This changes foot heights in every gait 1 case, but not horizontal positions or gait 2.
+
+**Done when:** every recorded case either matches Python or is on the list of intended differences, and the independent checks pass for each fix.
 
 ### 3. Add the server
 
@@ -264,6 +310,7 @@ Then fix issues 7-10, one commit each, updating only the recordings each fix sho
 - [ ] Motion thread, command queue and shutdown
 - [ ] Fake hardware mode with test video frames
 - [ ] Option to listen on another address, since a PC may have no `wlan0`
+- [ ] Replay the `network` recordings over TCP
 - [ ] Tests for reconnecting, split and malformed commands, commands sent mid-movement, stopping mid-step, and lost connections
 
 Don't copy the Python threading and socket bugs; test for the correct behaviour instead.
@@ -283,6 +330,7 @@ This stage is split into two sessions. Safety rules for both:
 
 - [ ] Build for the Pi
 - [ ] Battery (moves nothing, so it checks I2C safely)
+- [ ] With servo power off, replay `walking` and `posture` and compare the PWM values read back from the chips
 - [ ] Servo power, then servos
 - [ ] Buzzer and sonar
 - [ ] Measure I2C time per frame; try 400 kHz if every device works reliably
@@ -293,8 +341,8 @@ This stage is split into two sessions. Safety rules for both:
 #### 4b. IMU, LEDs and camera
 
 - [ ] IMU: tilt about one axis at a time to confirm the axis mapping (issue 18)
-- [ ] Balance, retuned
-- [ ] LEDs
+- [ ] Balance: replay the recordings, then retune on the robot
+- [ ] LEDs: bytes match the recordings, then check by eye
 - [ ] Camera
 
 **Done when:** balance, every LED mode and video work with the unmodified Python client.
