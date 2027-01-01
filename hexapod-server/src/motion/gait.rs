@@ -20,7 +20,7 @@ pub(super) struct GaitCycle {
     /// Distance for each foot, divided by the number of frames.
     step: [[f64; 2]; 6],
     lift: f64,
-    /// The frame count used for timing. Gait 2 can produce slightly fewer.
+    /// The number of frames.
     length: i64,
     frame: i64,
 }
@@ -41,12 +41,7 @@ impl GaitCycle {
     }
 
     pub fn is_finished(&self) -> bool {
-        let frames = match self.gait {
-            Gait::Tripod => self.length,
-            Gait::Wave => self.length / 6 * 6,
-            Gait::Unknown => 0,
-        };
-        self.frame >= frames
+        self.gait == Gait::Unknown || self.frame >= self.length
     }
 
     /// Calculates the next frame. Call only while the cycle is not finished.
@@ -121,13 +116,14 @@ impl GaitCycle {
     }
 }
 
-/// Frames per cycle: 126 to 22 for gait 1 and 171 to 45 for gait 2, at speeds
-/// 2 to 10.
+/// Frames per cycle: 128 to 24 for gait 1 and 180 to 36 for gait 2, at speeds
+/// 2 to 10. Each gait has phases of an eighth or an eighteenth of the cycle,
+/// which must be whole frames for the feet to end where they started.
 fn cycle_length(gait: Gait, speed: i32) -> i64 {
-    let (slowest, fastest) = match gait {
-        Gait::Tripod => (126.0, 22.0),
-        Gait::Wave | Gait::Unknown => (171.0, 45.0),
+    let (slowest, fastest, phases) = match gait {
+        Gait::Tripod => (126.0, 22.0, 8),
+        Gait::Wave | Gait::Unknown => (171.0, 45.0, 18),
     };
     let length = (fastest - slowest) * (f64::from(speed) - 2.0) / 8.0 + slowest;
-    i64::from(round(length))
+    i64::from(round(length / f64::from(phases)) * phases)
 }

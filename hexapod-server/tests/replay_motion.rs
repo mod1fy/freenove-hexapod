@@ -33,10 +33,17 @@ fn not_copied(file: &str, case: &str) -> Option<NotCopied> {
 /// `tests/expected/`, which holds Rust results.
 fn intended_change(file: &str, case: &str) -> Option<&'static str> {
     match (file, case) {
-        ("walking.jsonl", _) if case.ends_with("(outside 2-10)") => Some("gait speed limit"),
+        // These already have a suitable frame count (issue 10).
+        ("walking.jsonl", "gait 1 speed 8" | "gait 2 speed 6") => None,
+        // These do not walk.
+        ("walking.jsonl", "stop without moving first" | "unknown gait" | "bad number" | "decimal number") => None,
+        ("walking.jsonl", _) if case.ends_with("(outside 2-10)") => Some("gait speed limit and issue 10"),
+        ("walking.jsonl", _) => Some("issue 10"),
+        ("auto_relax.jsonl", "after a stop" | "not while walking") => Some("issue 10"),
         // Nothing moves, so there is no error to correct.
         ("balance.jsonl", "still") => None,
         ("balance.jsonl", "different offsets at start and entry") => Some("issues 7, 8 and 9"),
+        ("balance.jsonl", "body height, balance off, then move") => Some("issues 8, 9 and 10"),
         ("balance.jsonl", _) => Some("issues 8 and 9"),
         _ => None,
     }

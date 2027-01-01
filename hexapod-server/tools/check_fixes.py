@@ -77,6 +77,17 @@ PATCHES = [
         "pitch = self.pid_controller.pid_calculate(pitch)",
         "pitch = self.pid_controller_2.pid_calculate(pitch)",
     ),
+    # Issue 10: whole frames in every phase of the gait.
+    (
+        "control.py",
+        "F = round(self.map_value(int(data[4]), 2, 10, 126, 22))",
+        "F = 8 * round(round(self.map_value(int(data[4]), 2, 10, 126, 22)) / 8)",
+    ),
+    (
+        "control.py",
+        "F = round(self.map_value(int(data[4]), 2, 10, 171, 45))",
+        "F = 18 * round(round(self.map_value(int(data[4]), 2, 10, 171, 45)) / 18)",
+    ),
 ]
 
 
