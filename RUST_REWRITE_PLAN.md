@@ -24,13 +24,42 @@ Run the stages in order, because each one needs the previous one's output.
 | 1. Record the Python behaviour | Done | `fede537` |
 | 2. Port the protocol and motion maths | Done | `491586e` |
 | 3. Add the server | Done | `305e722` |
-| 4a. Servos and basic hardware | Not started | |
+| 4a. Servos and basic hardware | PC part done, nothing run on the robot yet | `stage-4a-servos` |
 | 4b. IMU, LEDs and camera | Not started | |
 | 5. Switch over | Not started | |
 
 ### Handoff log
 
 Newest first. For each stage, note deviations from the plan, surprises, unfinished work, and anything the next session needs to know.
+
+#### Stage 4a (unfinished)
+
+Done on the PC: `CMD_SERVOPOWER#0` ends movements, the drivers are written, and the build for the Pi works. **Nothing has run on the robot**, because it was not reachable. All "on the robot" steps are still open.
+
+To continue, on the robot:
+
+1. The Pi runs a 64-bit system (`arm64`). Build on the Pi itself, or on a PC (see Conventions) and copy `hexapod-server`, `check_robot` and the `tests` folder. Stop the Python server.
+2. Run `check_robot battery`, then `sonar` and `buzzer`. They do not touch the servos.
+3. Run `check_robot servos`, with `HEXAPOD_TESTS=<tests folder>` if it was built on another computer. It cuts the servo power, replays the recordings, compares what the chips hold, and prints the I2C time per frame. Ask the user first, and have them check that the legs go limp.
+4. Only then start the server, following the safety rules. It needs the robot's own `point.txt`.
+
+Good to know:
+
+- Without `--fake`, the server now moves the legs when it starts. The drivers refuse to run on anything but a Raspberry Pi.
+- The servo power stays off from opening the hardware until `Server::start`. A second server fails at the pins, before it disturbs the servo chips.
+- A failed servo write is tried once more.
+- After 10 attempts without two equal readings, the battery value is the last one. Python tries forever.
+- The sonar measures once per request. gpiozero smooths over several readings, so values may vary more.
+- The IMU, LEDs and camera report "not supported yet" until stage 4b. Balance mode then only holds still.
+- `params.json` is still not read. Only the LEDs need it, so it belongs to stage 4b.
+
+To check on the robot:
+
+- Whether the servo chips keep their settings while the servo power is off. If not, they must be set up again on `CMD_SERVOPOWER#1`.
+- What GPIO 4 does when the program ends, that is, whether the servos keep power.
+- That `/dev/gpiochip0` is the chip with the header pins.
+
+Open question: a `CMD_MOVE` that arrives while the servo power is off still starts a walk, which becomes visible when the power returns. The plan only covers movements from before the power was cut.
 
 #### Stage 3
 
@@ -127,7 +156,8 @@ Paths are relative to `hexapod-server/`.
 | `src/protocol/` | Line buffer, command parser, replies |
 | `src/motion/` | Motion engine, command queue, landing, leg maths, gaits, IMU filter, servo channels |
 | `src/server/` | Threads, sockets, `point.txt` |
-| `src/hardware/` | Hardware traits and the fake robot |
+| `src/hardware/` | Hardware traits, drivers and the fake robot |
+| `examples/check_robot.rs` | Checks parts of the real robot without moving it |
 | `src/leds/` | Stage 4b |
 | `src/main.rs` | Options, signals, starts the server |
 | `assets/test-video/` | Frames of the fake camera |
@@ -153,7 +183,9 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 | Run with fake hardware | `cargo run -- --fake --listen 127.0.0.1` |
 | Test a lost network | `tools/test_lost_connection.sh` |
 | Check with the Python client | `cargo build`, then `python3 tools/check_client.py` (packages are listed in the script) |
-| Build for the Pi | _stage 4a_ |
+| Build for the Pi, 64-bit | Once: `rustup target add aarch64-unknown-linux-musl`. Then `cargo build --release --target aarch64-unknown-linux-musl --bins --example check_robot` |
+| Build for the Pi, 32-bit | The same with `armv7-unknown-linux-musleabihf` |
+| Check parts of the robot | On the Pi: `./check_robot battery`, `sonar`, `buzzer` or `servos` |
 
 ## Decisions
 
@@ -400,7 +432,7 @@ This stage is split into two sessions. Safety rules for both:
 
 Do this first, on the PC, before connecting any hardware:
 
-- [ ] Make `CMD_SERVOPOWER#0` end any walk or balancing. The client's "Relax" button sends it, and the robot must not walk on when the button is pressed again.
+- [x] Make `CMD_SERVOPOWER#0` end any walk or balancing. The client's "Relax" button sends it, and the robot must not walk on when the button is pressed again.
   - Cut the power first and without waiting for the motion thread.
   - Then end the movement and drop waiting commands except calibration, as on a disconnect.
   - `CMD_SERVOPOWER#1` only restores power. The legs may still jump to their current position then; check how strongly on the robot.
