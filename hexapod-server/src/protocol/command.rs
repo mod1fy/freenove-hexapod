@@ -67,6 +67,11 @@ impl Move {
     pub fn repeats(&self) -> bool {
         self.x != 0 || self.y != 0
     }
+
+    /// A move that goes nowhere: stand still.
+    pub fn is_stop(&self) -> bool {
+        !self.repeats() && self.angle == 0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use crate::protocol::{Gait, Move};
 use crate::rounding::round;
 
 /// How high a foot is lifted.
-const LIFT: f64 = 40.0;
+pub(super) const LIFT: f64 = 40.0;
 
 /// The order in which gait 2 moves the legs.
 const WAVE_ORDER: [usize; 6] = [5, 2, 1, 0, 3, 4];

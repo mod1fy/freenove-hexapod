@@ -4,9 +4,10 @@ use std::time::Duration;
 use super::calibration::NEUTRAL_FEET;
 use super::gait::GaitCycle;
 use super::imu::ImuFilter;
+use super::landing::Landing;
 use super::pid::Pid;
 use super::{CALIBRATION_SAMPLES, Calibration, Feet, ImuOffsets, ImuSample, LegAngles, posture};
-use crate::protocol::{MotionCommand, Move};
+use crate::protocol::{Gait, MotionCommand, Move};
 
 /// Servos relax after this long without a command.
 const AUTO_RELAX: Duration = Duration::from_secs(10);
@@ -67,6 +68,9 @@ pub struct Engine {
     activity: Activity,
     mode: Mode,
     relaxed_by_command: bool,
+    /// The gait that left the feet where they are. `None` once they are back
+    /// on the ground in some pose.
+    walked: Option<Gait>,
     /// Starts the auto-relax time. `None` disables it.
     last_command: Option<Duration>,
 }
@@ -80,6 +84,7 @@ enum Activity {
         command: Move,
         cycle: Option<GaitCycle>,
     },
+    Land(Landing),
     Balance(Balance),
 }
 
@@ -117,6 +122,7 @@ impl Engine {
             activity: Activity::None,
             mode: Mode::None,
             relaxed_by_command: false,
+            walked: None,
             last_command: None,
         };
         engine.push_frame();
@@ -126,7 +132,56 @@ impl Engine {
     /// Whether a movement is unfinished. It is `false` between two gait cycles
     /// and while balancing.
     pub fn is_busy(&self) -> bool {
-        !self.pending.is_empty() || matches!(self.activity, Activity::Walk { cycle: Some(_), .. })
+        !self.pending.is_empty() || matches!(self.activity, Activity::Walk { cycle: Some(_), .. } | Activity::Land(_))
+    }
+
+    /// Whether only auto-relax can happen without another command.
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_empty() && self.walked.is_none() && matches!(self.activity, Activity::None)
+    }
+
+    /// When an idle engine relaxes the servos by itself, if ever.
+    pub fn relax_at(&self) -> Option<Duration> {
+        // It waits for longer than this time, not exactly this time.
+        self.last_command.map(|since| since + AUTO_RELAX + Duration::from_millis(1))
+    }
+
+    /// Whether the robot walks until another command replaces this one.
+    pub fn is_walking_on(&self) -> bool {
+        matches!(&self.activity, Activity::Walk { command, .. } if command.repeats())
+    }
+
+    /// Whether a walk left the feet where they are, maybe in the air.
+    pub fn is_mid_walk(&self) -> bool {
+        self.walked.is_some()
+    }
+
+    /// Whether this move can follow the last gait cycle without landing first.
+    pub fn can_continue_with(&self, next: &Move) -> bool {
+        self.walked == Some(next.gait) && !next.is_stop()
+    }
+
+    /// Ends the current walk or balancing. After a walk, the next steps lower
+    /// raised feet and return all legs to the normal stance; `is_busy()` is
+    /// `true` until then. Does nothing if the robot is already standing still.
+    pub fn land(&mut self, now: Duration) {
+        if self.walked.is_none() && matches!(self.activity, Activity::None)
+            || matches!(self.activity, Activity::Land(_))
+        {
+            return;
+        }
+        // Keep the servos on for a while, unless auto-relax is disabled.
+        self.last_command = self.last_command.map(|_| now);
+        self.activity = Activity::None;
+        if self.walked.is_some() {
+            let stance = posture::to_leg_coordinates(&posture::standing(self.body_height));
+            let landing = Landing::new(self.feet, stance);
+            if landing.is_finished() {
+                self.walked = None;
+            } else {
+                self.activity = Activity::Land(landing);
+            }
+        }
     }
 
     /// Whether the next `step()` can use an IMU sample. While measuring for
@@ -137,7 +192,8 @@ impl Engine {
     }
 
     /// Starts a command, replacing the current one. A gait cycle that is still
-    /// running is dropped where it is, so wait until `is_busy()` is `false`.
+    /// running is dropped where it is, so wait until `is_busy()` is `false` or
+    /// use [`Controller`](super::Controller), which also lands first.
     pub fn handle(&mut self, command: MotionCommand, now: Duration) {
         if command == MotionCommand::ToggleRelax {
             // Python handles this outside the motion thread: it changes
@@ -167,11 +223,15 @@ impl Engine {
             MotionCommand::Move(command) => {
                 if command.repeats() {
                     self.enter(Mode::Move);
-                } else if command.angle == 0 {
+                } else if command.is_stop() {
                     self.push_pose(&posture::standing(self.body_height));
                     return;
                 }
-                self.activity = Activity::Walk { command, cycle: self.new_cycle(&command) };
+                let cycle = self.new_cycle(&command);
+                // An unknown gait has no cycle. A turn with it is over at once.
+                if cycle.is_some() || command.repeats() {
+                    self.activity = Activity::Walk { command, cycle };
+                }
             }
             MotionCommand::Balance(true) => {
                 self.enter(Mode::Balance);
@@ -202,6 +262,14 @@ impl Engine {
         match &mut self.activity {
             Activity::None => self.auto_relax(now),
             Activity::Walk { .. } => self.walk(),
+            Activity::Land(landing) => {
+                self.feet = landing.advance();
+                if landing.is_finished() {
+                    self.activity = Activity::None;
+                    self.walked = None;
+                }
+                Output::Frame(self.frame())
+            }
             Activity::Balance(_) => self.balance(now, sample),
         }
     }
@@ -226,6 +294,7 @@ impl Engine {
             return Output::Idle; // an unknown gait
         };
         self.feet = posture::to_leg_coordinates(current.advance());
+        self.walked = Some(command.gait);
         self.activity = if !current.is_finished() {
             Activity::Walk { command, cycle: Some(current) }
         } else if command.repeats() {
@@ -300,11 +369,13 @@ impl Engine {
     fn calibration_pose(&mut self) {
         self.last_command = None;
         self.feet = NEUTRAL_FEET;
+        self.walked = None;
         self.push_frame();
     }
 
     fn push_pose(&mut self, points: &Feet) {
         self.feet = posture::to_leg_coordinates(points);
+        self.walked = None;
         self.push_frame();
     }
 
