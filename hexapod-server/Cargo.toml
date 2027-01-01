@@ -4,6 +4,19 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[dependencies]
+if-addrs = "0.16.0"
+signal-hook = "0.4.7"
+socket2 = { version = "0.6.7", features = ["all"] }
+
 [dev-dependencies]
 # float_roundtrip: the recordings must be read back exactly.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# A server with a dead thread would look alive but not react. Stop it instead,
+# so that it can be restarted.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
