@@ -3,8 +3,11 @@
 #![allow(dead_code)] // each test program uses a different part
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use hexapod_server::hardware::i2c::Bus;
+use hexapod_server::hardware::pca9685::ServoChips;
+use hexapod_server::hardware::{Pulse, Servos};
 use hexapod_server::motion::{CALIBRATION_SAMPLES, Calibration, Engine, Frame, ImuOffsets, ImuSample, Output, servo};
 use hexapod_server::protocol::{Command, MotionCommand, parse};
 use serde_json::{Value, json};
@@ -47,8 +50,11 @@ pub fn find(cases: Vec<Case>, name: &str) -> Case {
     cases.into_iter().find(|case| case.name == name).unwrap_or_else(|| panic!("no case {name:?}"))
 }
 
+/// `HEXAPOD_TESTS` is the place of the `tests` folder on another computer, such
+/// as the robot.
 fn folder(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name)
+    let tests = std::env::var_os("HEXAPOD_TESTS").map(PathBuf::from);
+    tests.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")).join(name)
 }
 
 pub fn kind(line: &Value) -> &str {
@@ -278,4 +284,54 @@ fn same(field: &str, want: &Value, got: &Value) -> bool {
         }
         _ => want == got,
     }
+}
+
+/// Calculates the recorded walks and postures, writes each frame to the servo
+/// chips, and compares what they then hold with the recording. Calls `progress`
+/// with the time that writing took, and ends early if that returns `false`.
+pub fn check_registers<B: Bus>(
+    servos: &mut ServoChips<B>,
+    mut progress: impl FnMut(Duration) -> bool,
+) -> Result<(), String> {
+    let changed = read_cases(&expected_path("walking.jsonl"));
+    // Cases that a fix changed on purpose, all of them walks.
+    let walks = fixtures("walking.jsonl").into_iter().map(|case| {
+        let recorded = changed.iter().find(|changed| changed.name == case.name);
+        (recorded.map(|case| case.lines.clone()).unwrap_or(case.lines.clone()), case)
+    });
+    let postures = fixtures("posture.jsonl").into_iter().map(|case| (case.lines.clone(), case));
+    for (recorded, case) in walks.chain(postures) {
+        let name = &case.name;
+        let calculated = Robot::replay(&case);
+        let mut recorded = &recorded[..];
+        if kind(recorded.last().unwrap()) == "error" {
+            // Python failed during the last command, which is ignored here.
+            recorded = &recorded[..recorded.iter().rposition(|line| kind(line) == "command").unwrap()];
+        }
+        let (recorded, calculated) = (frames(recorded), frames(&calculated));
+        if recorded.len() != calculated.len() {
+            return Err(format!("{name}: {} frames instead of {}", calculated.len(), recorded.len()));
+        }
+        for (index, (recorded, calculated)) in recorded.into_iter().zip(calculated).enumerate() {
+            let pulses: Vec<Pulse> = servo::LEG_CHANNELS
+                .as_flattened()
+                .iter()
+                .filter_map(|&channel| Some((channel as u8, calculated["pwm"][channel].as_u64()? as u16)))
+                .collect();
+            let started = Instant::now();
+            servos.write(&pulses).map_err(|error| format!("{name}, frame {index}: {error}"))?;
+            let written = started.elapsed();
+            let counts = servos.read_back().map_err(|error| format!("{name}, frame {index}: {error}"))?;
+            for (channel, count) in counts.into_iter().enumerate() {
+                let expected = &recorded["pwm"][channel];
+                if !expected.is_null() && *expected != count {
+                    return Err(format!("{name}, frame {index}, channel {channel}: {count} instead of {expected}"));
+                }
+            }
+            if !progress(written) {
+                return Err("stopped".to_owned());
+            }
+        }
+    }
+    Ok(())
 }

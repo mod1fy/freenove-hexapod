@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+gpiocdev = "0.8.0"
+i2cdev = "0.6.2"
 if-addrs = "0.16.0"
 signal-hook = "0.4.7"
 socket2 = { version = "0.6.7", features = ["all"] }

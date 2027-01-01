@@ -12,7 +12,9 @@ pub enum Message {
     Command(MotionCommand),
     /// Head servos. Written at once, also during a movement.
     Servos(Vec<Pulse>),
-    ClientGone,
+    /// The client left or cut the servo power: end any movement and drop waiting
+    /// commands, see [`Controller::abandon`].
+    Abandon,
     Shutdown,
 }
 
@@ -62,7 +64,7 @@ pub fn run(
                 Ok(Message::Command(command)) if !shutting_down => controller.push(command),
                 Ok(Message::Command(_)) => {}
                 Ok(Message::Servos(pulses)) => servos.write(&pulses),
-                Ok(Message::ClientGone) => controller.abandon(clock.elapsed()),
+                Ok(Message::Abandon) => controller.abandon(clock.elapsed()),
                 Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                     if shutting_down {
                         break;
