@@ -22,7 +22,7 @@ Run the stages in order, because each one needs the previous one's output.
 | Stage | State | Branch or commit |
 |---|---|---|
 | 1. Record the Python behaviour | Done | `fede537` |
-| 2. Port the protocol and motion maths | Not started | |
+| 2. Port the protocol and motion maths | Done | `7a43d18` |
 | 3. Add the server | Not started | |
 | 4a. Servos and basic hardware | Not started | |
 | 4b. IMU, LEDs and camera | Not started | |
@@ -31,6 +31,30 @@ Run the stages in order, because each one needs the previous one's output.
 ### Handoff log
 
 Newest first. For each stage, note deviations from the plan, surprises, unfinished work, and anything the next session needs to know.
+
+#### Stage 2
+
+All recorded cases match Python or are listed as intended differences, and the independent checks pass. Nothing has run on the robot.
+
+Deviations:
+
+- Commands are only recognised as the first field of a line. Python finds a command name anywhere, so `foo#CMD_POWER` worked there.
+- Extra check: `tools/check_fixes.py` applies the same fixes to a temporary copy of the Python code and compares all 74 changed cases, gaits included. The submodule is not touched.
+- The `network` test leaves out the low-battery beeps (in "power, every reading") and the video framing. Both belong to stage 3.
+
+Decided while fixing issue 10, to confirm on the robot:
+
+- At speed 10, gait 2 is exactly between 36 and 54 frames. It uses 36, because 54 would make it the same as speed 9. That is 20% fewer than Python's 45 (42 of which it used), so its legs move faster.
+- The ramp for gait 1's first lift starts from the current foot height. It therefore does nothing when one gait 1 cycle follows another.
+
+For stage 3:
+
+- `Engine` takes one command at a time through `handle()` and gives one result per `step()`. It has no queue. Call `handle()` when `is_busy()` is `false`; earlier, it drops the gait cycle where it is. Stopping mid-step (issue 15) still has to be added to the engine.
+- Gait 1 ends each cycle with legs 2, 4 and 6 raised 40 mm, so a stop still lowers them in a single frame. Handle this together with issue 15.
+- While `wants_imu()` is `true`, pass a sample to `step()`. Measuring the balance offsets takes 100 samples, one per step, so call `step()` without waiting for the tick or it takes 3 s instead of an instant.
+- `CMD_HEAD` accepts any channel, including leg servos and channels above 31, as Python does. `servo::pulse()` limits angles to 0-180, which Python does not.
+- `CMD_RELAX` does not stop a walk, as in Python: the next gait frame switches the servos back on.
+- The first move after start-up lowers legs by 39 mm in one frame, because the start pose is higher than the walking stance. Python does the same.
 
 #### Stage 1
 
@@ -70,12 +94,18 @@ Paths are relative to `hexapod-server/`.
 
 | Path | Contents |
 |---|---|
-| `src/lib.rs` | Library: protocol, motion, server, hardware traits |
-| `src/main.rs` | Thin program that starts the server |
+| `src/protocol/` | Line buffer, command parser, replies |
+| `src/motion/` | Motion engine, leg maths, gaits, IMU filter, servo channels |
+| `src/server/`, `src/hardware/`, `src/leds/` | Later stages |
+| `src/main.rs` | Thin program that starts the server (stage 3) |
 | `tools/record.py` | Recording script |
+| `tools/check_fixes.py` | Compares fixed behaviour with Python code that has the same fixes |
+| `tests/common/` | Reads, replays and compares recordings |
 | `tests/fixtures/` | Recordings, one JSON Lines file per scenario, plus a `README.md` describing the format |
 | `tests/expected/` | Rust results for cases that a bug fix changed on purpose |
 | `tests/` | Replay and server tests |
+
+It is a single crate. `protocol` and `motion` do no I/O, and neither may depend on `server` or `hardware`.
 
 Build with `cargo build` and test with `cargo test`. Fill in the rest once they work:
 
@@ -83,6 +113,8 @@ Build with `cargo build` and test with `cargo test`. Fill in the rest once they 
 |---|---|
 | Regenerate the recordings | From the repository root: `.venv/bin/python hexapod-server/tools/record.py` (setup is in `tests/fixtures/README.md`) |
 | Check the recordings are up to date | The same with `--check` |
+| Check the fixes against patched Python | From the repository root: `.venv/bin/python hexapod-server/tools/check_fixes.py` |
+| Save new expected results | `UPDATE_EXPECTED=1 cargo test --test replay_motion` |
 | Run with fake hardware | _stage 3_ |
 | Build for the Pi | _stage 4a_ |
 
@@ -284,10 +316,10 @@ Scenarios:
 
 ### 2. Port the protocol and motion maths
 
-- [ ] Command parser and reply formatting
-- [ ] Leg maths, calibration, posture, gaits
-- [ ] IMU filter and PID
-- [ ] Tests that replay the recordings, as described in [Verification with the recordings](#verification-with-the-recordings)
+- [x] Command parser and reply formatting
+- [x] Leg maths, calibration, posture, gaits
+- [x] IMU filter and PID
+- [x] Tests that replay the recordings, as described in [Verification with the recordings](#verification-with-the-recordings)
 
 Match Python's rounding: halves round to the nearest even number, and some intermediate values are rounded to two decimals.
 
@@ -295,12 +327,12 @@ First match Python, apart from the bugs that are not copied, and commit.
 
 Next, limit the gait speed to 2-10, in its own commit. Only the eight walking cases marked "(outside 2-10)" may change. They use the same move as the first cycle of the speed 2 and speed 10 cases, so the Python recordings can check them: speed 1 must match the first cycle of speed 2, and speeds 11, 12 and 14 the first cycle of speed 10, for the same gait.
 
-- [ ] Limit the gait speed
+- [x] Limit the gait speed
 
 Then fix issues 7-10 in separate commits, following [Where Rust should differ from Python](#where-rust-should-differ-from-python). Issue 10 needs two commits, in this order:
 
-- [ ] Round the frame count. Gait 1 at speed 8 (48 frames) and gait 2 at speed 6 (108 frames) already have suitable counts, so they must not change.
-- [ ] Ramp gait 1's first lift. This changes foot heights in every gait 1 case, but not horizontal positions or gait 2.
+- [x] Round the frame count. Gait 1 at speed 8 (48 frames) and gait 2 at speed 6 (108 frames) already have suitable counts, so they must not change.
+- [x] Ramp gait 1's first lift. This changes foot heights in every gait 1 case, but not horizontal positions or gait 2.
 
 **Done when:** every recorded case either matches Python or is on the list of intended differences, and the independent checks pass for each fix.
 
