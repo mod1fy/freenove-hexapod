@@ -31,8 +31,8 @@ fn not_copied(file: &str, case: &str) -> Option<NotCopied> {
 
 /// Why a case differs from Python on purpose. These are compared with
 /// `tests/expected/`, which holds Rust results.
-fn intended_change(_file: &str, _case: &str) -> Option<&'static str> {
-    None
+fn intended_change(file: &str, case: &str) -> Option<&'static str> {
+    (file == "walking.jsonl" && case.ends_with("(outside 2-10)")).then_some("gait speed limit")
 }
 
 fn correct(recorded: &[Value], bug: Option<NotCopied>) -> Vec<Value> {

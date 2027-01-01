@@ -56,6 +56,7 @@ pub struct Move {
     pub gait: Gait,
     pub x: i32,
     pub y: i32,
+    /// 2-10. Python does not limit it, and stops stepping from 12 or 13 on.
     pub speed: i32,
     /// Degrees turned per gait cycle.
     pub angle: i32,
@@ -118,7 +119,7 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
                 },
                 x: number(x)?.clamp(-35, 35),
                 y: number(y)?.clamp(-35, 35),
-                speed: number(speed)?,
+                speed: number(speed)?.clamp(2, 10),
                 angle: number(angle)?,
             }))
         }
@@ -231,6 +232,14 @@ mod tests {
         assert_eq!(motion("CMD_CALIBRATION"), MotionCommand::CalibrationPose);
         assert_eq!(motion("CMD_CALIBRATION#save"), MotionCommand::SaveCalibration);
         assert_eq!(motion("CMD_CALIBRATION#six#1#-2#3"), MotionCommand::CalibrateLeg { leg: 5, position: [1, -2, 3] });
+    }
+
+    #[test]
+    fn gait_speed_is_limited() {
+        for (speed, limited) in [(-5, 2), (1, 2), (2, 2), (7, 7), (10, 10), (11, 10), (99, 10)] {
+            let MotionCommand::Move(command) = motion(&format!("CMD_MOVE#1#0#25#{speed}#0")) else { panic!() };
+            assert_eq!(command.speed, limited, "{speed}");
+        }
     }
 
     #[test]
