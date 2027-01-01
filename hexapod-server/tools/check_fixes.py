@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Check the Rust results for fixed bugs against Python code with the same fixes.
+
+    check_fixes.py       record patched Python and compare with tests/expected/
+
+Uses the recorder on a temporary, patched copy of the server. The submodule is
+never written to.
+"""
+
+import json
+import shutil
+import sys
+import tempfile
+import warnings
+from pathlib import Path
+
+import record
+
+EXPECTED = record.PROJECT / "tests" / "expected"
+TOLERANCE = 1e-9
+
+# (file, old text, new text). The old text must occur exactly once.
+PATCHES = [
+    # Issue 6: every CMD_BALANCE command is used up, not only CMD_BALANCE#1.
+    (
+        "control.py",
+        """                    self.imu6050()
+""",
+        """                    self.imu6050()
+                else:
+                    self.command_queue = ['', '', '', '', '', '']
+""",
+    ),
+    # Gait speed limit.
+    (
+        "control.py",
+        "        gait = data[1]\n",
+        "        gait = data[1]\n        data = data[:4] + [str(self.restrict_value(int(data[4]), 2, 10))] + data[5:]\n",
+    ),
+]
+
+
+def patch(folder):
+    for name, old, new in PATCHES:
+        path = Path(folder) / name
+        text = path.read_text()
+        assert text.count(old) == 1, (name, old)
+        path.write_text(text.replace(old, new))
+
+
+def read_cases(text):
+    cases = {}
+    for line in map(json.loads, text.splitlines()):
+        if line["type"] == "case":
+            lines = cases[line["name"]] = []
+        line.pop("t", None)
+        lines.append(line)
+    return cases
+
+
+def same(a, b):
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[key], b[key]) for key in a)
+    if isinstance(a, float) or isinstance(b, float):
+        return a is not None and b is not None and abs(a - b) <= TOLERANCE
+    return a == b
+
+
+def main():
+    warnings.filterwarnings("ignore", category=PendingDeprecationWarning)  # numpy.asmatrix
+    with tempfile.TemporaryDirectory() as folder:
+        for source in record.SOURCE.glob("*.py"):
+            shutil.copy(source, folder)
+        patch(folder)
+        record.SOURCE = Path(folder)
+        files = sorted(EXPECTED.glob("*.jsonl"))
+        record.SCENARIOS = {path.stem: record.SCENARIOS[path.stem] for path in files}
+        output = record.record_all()
+
+    checked, failures = 0, []
+    for path in files:
+        python = read_cases(output[path.name])
+        for name, rust in read_cases(path.read_text()).items():
+            checked += 1
+            want = python[name]
+            index = next((i for i, (a, b) in enumerate(zip(want, rust)) if not same(a, b)), None)
+            if index is not None:
+                failures.append(f"{path.name}, {name}: line {index}\n  Python {want[index]}\n  Rust   {rust[index]}")
+            elif len(want) != len(rust):
+                failures.append(f"{path.name}, {name}: Python has {len(want)} lines, Rust {len(rust)}")
+    if failures:
+        sys.exit("\n".join(failures))
+    print(f"All {checked} changed cases match the patched Python code.")
+
+
+if __name__ == "__main__":
+    main()
