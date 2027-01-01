@@ -1,0 +1,9 @@
+[package]
+name = "hexapod-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+# float_roundtrip: the recordings must be read back exactly.
+serde_json = { version = "1", features = ["float_roundtrip"] }
